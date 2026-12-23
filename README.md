@@ -115,6 +115,31 @@ find .flow/"$id"/dev -name review.diff
 
 ## 启动实际需求
 
+在 `workflow.toml` 的 `[models]` 注册别名，按仓库和节点选择别名，再在 `[model_efforts]` 为对应别名填写推理强度，例如 `coding = "medium"`。同一个模型可注册成不同别名，分别指定推理强度。单次 `--model-for` 同时使用所选别名的推理强度。计划预览和每次调用的 `model.json` 都会显示请求值。
+
+逐仓 Dev Gate 可通过 `gate.dev` 选模型别名和它的推理强度。Route、Spec 和默认 Dev Gate 用根级 `route_effort`、`spec_gate_effort`、`dev_gate_effort` 配置。省略时使用 Codex 默认强度。模型冒烟支持 `--default-effort` 和 `--special-effort`。选用模型支持的强度组合。
+
+`dev.*`、`spec.*` 和 `gate.*` 可为一个仓指定同类节点的别名。该仓的精确节点配置优先。单仓 Route 和 Spec Gate 也使用该仓的 Gate 配置。多仓共同的 Route、Spec 和跨仓 Dev Gate 使用全局配置。
+
+`flow run <id> spec.design --repo <repo>` 和 `flow run <id> spec.tasks --repo <repo>` 会在已登记基线的只读检出中启动对应模型。控制器写入该阶段的草稿并记录作者线程，随后仍用 `flow check <id> design` 或 `flow check <id> spec` 检查材料。完整路径在设计阶段运行 `spec.design`，设计确认后在 Spec 阶段运行 `spec.tasks`。轻量提案可在 Spec 阶段运行两者。
+
+若将本仓注册为 `delivery-flow`，可在已有配置里添加下面的别名与节点映射。在 `.env` 中把 `FLOW_DELIVERY_ASTRA_MODEL` 设为 `gpt-6.3-astra`，把 `FLOW_DELIVERY_LUNA_MODEL` 设为 `gpt-6-luna`。
+
+```toml
+[models]
+delivery_astra = "FLOW_DELIVERY_ASTRA_MODEL"
+delivery_luna = "FLOW_DELIVERY_LUNA_MODEL"
+
+[model_efforts]
+delivery_astra = "medium"
+delivery_luna = "medium"
+
+[repos.delivery-flow.nodes]
+"dev.*" = "delivery_astra"
+"spec.*" = "delivery_luna"
+"gate.*" = "delivery_luna"
+```
+
 在 Codex 中输入 `$delivery-flow 开始探索 <需求>`。也可直接按下面的命令走。每次 check 后查看 status 的 stage、state、revision 和 evidence。WAITING 表示需要人核对批准内容，以下示例中的修订号按首次无回退的情况填写。修订后要换成当前值。
 
 WAITING 时 `flow status <id> --json` 的 `confirmation.token` 是一次性确认令牌。`flow approve` 必须携带 `--confirm-token <token>`，且距签发已满 `confirm_gap_seconds`（默认 15 秒，可用环境变量 `FLOW_CONFIRM_GAP_SECONDS` 覆盖）。改稿后重新检查当前阶段，旧令牌立即失效，通过后签发新令牌。下方示例用 `<token>` 表示从当前 status 读取的令牌。
