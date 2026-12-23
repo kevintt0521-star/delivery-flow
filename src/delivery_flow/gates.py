@@ -17,10 +17,11 @@ CHECKS = {
 class GateFailure(ValueError):
     """Gate rejection or execution failure with audit metadata."""
 
-    def __init__(self, kind, logs, detail="", *, findings=None):
+    def __init__(self, kind, logs, detail="", *, findings=None, recheck=None):
         self.kind = kind
         self.logs = str(logs) if logs else None
         self.findings = findings or []
+        self.recheck = recheck or []
         super().__init__(f"{kind} {logs} {detail}".rstrip())
 
 
@@ -33,12 +34,16 @@ def validate_gate(report, checks, files):
     require(sorted(c["id"] for c in report["checks"]) == sorted(checks), "必查项不完整或重复")
     for c in report["checks"]:
         references(c["evidence_refs"], files)
-    if report["verdict"] == "PASS":
-        require(
-            all(c["status"] == "PASS" for c in report["checks"])
-            and not any(f["severity"] in ["Critical", "Important"] for f in report["findings"]),
-            "PASS 与检查冲突",
-        )
+    blocking = set()
+    for finding in report["findings"]:
+        check_id = finding.get("check_id")
+        require(check_id in checks, f"finding 引用了未知检查项 {check_id}")
+        require(finding["reason"].strip() and finding["recheck"].strip(), f"{check_id} 缺少原因或复验条件")
+        if finding["severity"] in ("Critical", "Important"):
+            blocking.add(check_id)
+    failed = {c["id"] for c in report["checks"] if c["status"] == "FAIL"}
+    require(failed <= blocking, f"失败检查缺少阻断 finding {sorted(failed - blocking)}")
+    require((report["verdict"] == "PASS") == (not blocking), "裁决与检查或 findings 冲突")
 
 
 def _deterministic_failure(meta, packet, ref, stage, packet_key):
@@ -64,6 +69,7 @@ def _deterministic_failure(meta, packet, ref, stage, packet_key):
             findings.append(
                 dict(
                     severity="Critical",
+                    check_id=c["id"],
                     target=c["id"],
                     reason=c["summary"],
                     recheck=c.get("recheck") or "修复预检失败项后重新提交独立审查",
@@ -81,7 +87,6 @@ def review(w, stage, scope, files):
     logs = w.root / "reviews" / rid
     skill = Path(".agents/skills", stage + "-gate", "SKILL.md")
     checks = CHECKS[stage if scope == "change" else scope.split(":")[0]]
-    model = review_model(w.cfg, stage, scope[5:] if scope.startswith("repo:") else None)
     packet = precheck.build(w, stage, scope, checks, files)
     packet_path = atomic(logs / "precheck.json", packet)
     ref = freeze(
@@ -102,10 +107,14 @@ def review(w, stage, scope, files):
         revision=w.rev,
         input_digest=ref["input_digest"],
     )
+    outcome = packet["overall"]
     failure_report = (
-        _deterministic_failure(meta, packet, ref, stage, str(packet_path))
-        if packet.get("overall") == "fail"
-        else None
+        _deterministic_failure(meta, packet, ref, stage, str(packet_path)) if outcome == "fail" else None
+    )
+    model = (
+        None
+        if outcome in ("fail", "error")
+        else review_model(w.cfg, stage, scope[5:] if scope.startswith("repo:") else None)
     )
     query(
         "INSERT INTO gate_reviews(review_id,change_id,stage,scope,revision,input_digest,rules_version,model,verdict,receipt_ref) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,'RUNNING',%s)",
@@ -119,17 +128,30 @@ def review(w, stage, scope, files):
         model,
         str(logs),
     )
-    if failure_report is not None:
-        atomic(logs / "result.json", failure_report)
-        atomic(logs / "input.json", dict(meta=meta, precheck=packet, mode="deterministic"))
+    if outcome in ("fail", "error"):
+        if failure_report is not None:
+            atomic(logs / "result.json", failure_report)
+        atomic(
+            logs / "input.json", dict(meta=meta, precheck=packet, files=ref["files"], mode="deterministic")
+        )
         atomic(logs / "events.jsonl", b"")
+        stopped = [c for c in packet["checks"] if c["status"] in ("fail", "error")]
+        reasons = "; ".join(f"{c['id']}: {c['summary']}" for c in stopped)
+        kind = outcome.upper()
+        if kind == "ERROR":
+            atomic(logs / "stderr", reasons.encode())
         query(
-            "UPDATE gate_reviews SET verdict='FAIL',finished_at=UTC_TIMESTAMP(6) WHERE review_id=%s",
+            "UPDATE gate_reviews SET verdict=%s,finished_at=UTC_TIMESTAMP(6) WHERE review_id=%s",
+            kind,
             rid,
         )
-        reasons = "; ".join(f"{c['id']}: {c['summary']}" for c in packet["checks"] if c["status"] == "fail")
-        findings = failure_report.get("findings") if isinstance(failure_report, dict) else None
-        raise GateFailure("FAIL", logs, reasons, findings=findings)
+        raise GateFailure(
+            kind,
+            logs,
+            reasons,
+            findings=(failure_report or {}).get("findings"),
+            recheck=[c["recheck"] for c in stopped if c.get("recheck")],
+        )
     verdict = "ERROR"
     thread = None
     try:
@@ -166,7 +188,7 @@ def review(w, stage, scope, files):
         precheck.enforce(report, packet)
         if stage == "route":
             references(report["evidence_refs"], ref["files"])
-            verdict = report["route"]
+            verdict = "FAIL" if report["route"] == "BLOCKED" else report["route"]
         else:
             validate_gate(report, checks, ref["files"])
             verdict = report["verdict"]
@@ -182,6 +204,13 @@ def review(w, stage, scope, files):
             rid,
         )
     if verdict == "FAIL":
+        if stage == "route":
+            raise GateFailure(
+                "FAIL",
+                logs,
+                "；".join(report["reasons"]),
+                recheck=report["unknowns"] or report["reasons"],
+            )
         raise GateFailure(
             "FAIL",
             logs,

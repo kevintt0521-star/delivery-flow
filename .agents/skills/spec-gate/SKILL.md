@@ -16,14 +16,14 @@ description: 独立审查当前变更的正式规格与可执行性，决定是�
 
 ```json
 {
-  "packet_version": "1",
+  "packet_version": "2",
   "stage": "spec",
   "scope": "change",
   "checks": [
-    {"id": "traceability", "status": "pass|fail|pending", "summary": "...", "evidence_refs": ["..."], "actual": {}},
+    {"id": "traceability", "status": "pass|fail|pending|error", "summary": "...", "evidence_refs": ["..."], "actual": {}},
     {"id": "contracts", "status": "fail", "summary": "...", "recheck": "..."}
   ],
-  "overall": "pass|fail|pending"
+  "overall": "pass|fail|pending|error"
 }
 ```
 
@@ -36,7 +36,7 @@ description: 独立审查当前变更的正式规格与可执行性，决定是�
 1. `status=fail` 的检查：编排器已短路为确定性 FAIL，不调用你；正常调用时也不得把任何 `fail` 改写为通过。
 2. `status=pass` 的检查：预检已用 Python 核验的可机械事实（文件、schema、覆盖、只读边界、模型解析、严格校验回执等）。这些事实不得忽略或弱化；只有发现确凿反证时才可判该检查 FAIL，并引用 `files` 原始键作为证据。
 3. `status=pending` 或 packet 缺少该检查：必须读取 `files` 快照独立判断，证据不足按 FAIL 处理，不得猜测通过。
-4. 预检异常（`预检无法完成`）不等于通过，必须自行核对原始证据。
+4. 预检异常标为 `error`，编排器记录 ERROR 并停止派发。
 5. `precheck.overall=fail` 的语义是不可推翻的阻断；任何输出都不能与它冲突。
 
 ## 检查项定义
@@ -96,7 +96,7 @@ description: 独立审查当前变更的正式规格与可执行性，决定是�
 
 1. 逐项给出 PASS/FAIL；`verdict=PASS` 当且仅当所有 `checks` 均为 PASS，且 `findings` 没有 `Critical` 或 `Important`。
 2. 任一检查 FAIL，或存在 `Critical` / `Important` 发现 → `verdict=FAIL`。
-3. 每个 FAIL 检查必须在 `findings` 中至少有一条对应发现，写清 `severity`、`target`（文件/任务/契约 ID）、`reason`、`recheck`（可执行的复验条件）。轻微建议列 `Minor`。
+3. 每个 FAIL 检查必须在 `findings` 中至少有一条对应的 Critical 或 Important 发现，填写对应的 `check_id`，并写清 `severity`、`target`（文件/任务/契约 ID）、`reason`、`recheck`（可执行的复验条件）。轻微建议列 `Minor`。
 4. 关键证据缺失、证据不可读、无法确认 → 判 FAIL 并说明缺口；不得以“未发现问题”代替证据。
 5. 发现的阻断问题必须引用 `files` 中的原始路径键；无法引用真实文件证据的结论不得给出 PASS。
 6. 不得推翻 `precheck` 的确定性 `fail`；不得把 `pending` 猜测为通过。
@@ -150,6 +150,7 @@ description: 独立审查当前变更的正式规格与可执行性，决定是�
   ],
   "findings": [
     {
+      "check_id": "case_coverage",
       "severity": "Critical",
       "target": "TC-02",
       "reason": "必测用例 TC-02 归属 order-entry，但没有任何 order-entry 任务同时引用 TC-02 与 R-02",

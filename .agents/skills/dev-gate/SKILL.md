@@ -18,14 +18,14 @@ description: 对照冻结任务和实际提交独立裁决实现质量，决定�
 
 ```json
 {
-  "packet_version": "1",
+  "packet_version": "2",
   "stage": "dev",
   "scope": "repo:order-query",
   "checks": [
-    {"id": "head", "status": "pass|fail|pending", "summary": "...", "evidence_refs": ["..."]},
+    {"id": "head", "status": "pass|fail|pending|error", "summary": "...", "evidence_refs": ["..."]},
     {"id": "regression", "status": "pending", "summary": "...", "evidence_refs": ["..."]}
   ],
-  "overall": "pass|fail|pending"
+  "overall": "pass|fail|pending|error"
 }
 ```
 
@@ -38,7 +38,7 @@ description: 对照冻结任务和实际提交独立裁决实现质量，决定�
 1. `status=fail` 的检查：编排器已短路为确定性 FAIL，不调用你；任何情况下不得把 `fail` 改写为通过。
 2. `status=pass` 的检查：预检已用 Python 核验的可机械事实（HEAD/提交标题/工作树干净、任务完成与派发回执、授权路径内的真实差异、验证日志存在、依赖与契约数据一致性等）。不得忽略或弱化；只有发现确凿反证时才可判该检查 FAIL，并引用 `files` 原始键作为证据。
 3. `status=pending` 的检查：属于需要语义裁决的项（如 `regression`、`compatibility`），必须阅读差异、测试日志、任务回执、契约与代码快照后独立判断；证据不足按 FAIL 处理，不得猜测通过。
-4. 预检异常（`预检无法完成`）不等于通过，必须自行核对原始证据。
+4. 预检异常标为 `error`，编排器记录 ERROR 并停止派发。
 5. 对同一个 `precheck` 事实，`checks` 的输出状态不得与确定性 `fail` 冲突。
 
 ## 检查项定义
@@ -115,7 +115,7 @@ description: 对照冻结任务和实际提交独立裁决实现质量，决定�
 1. `verdict=PASS` 当且仅当所有 `checks` 均为 PASS，且 `findings` 没有 `Critical` 或 `Important`。
 2. 任一检查 FAIL，或存在 `Critical` / `Important` 发现 → `verdict=FAIL`。
 3. 关键证据缺失、任务遗漏、失败验证、越界修改、失败依赖、未完成工作树均判 FAIL；轻微建议列 `Minor`。
-4. 每个 FAIL 检查必须配套至少一条 finding，写清 `severity`、`target`（文件/任务/用例/契约 ID）、`reason`、`recheck`（复验条件）。`target` 尽量引用快照中的具体文件、任务 ID 或用例 ID。
+4. 每个 FAIL 检查必须配套至少一条 Critical 或 Important finding，填写对应的 `check_id`，并写清 `severity`、`target`（文件/任务/用例/契约 ID）、`reason`、`recheck`（复验条件）。`target` 尽量引用快照中的具体文件、任务 ID 或用例 ID。
 5. 不得自行修复、重跑任务、修改证据、提交代码、审批或推进阶段。
 6. 不得推翻 `precheck` 的确定性 `fail`；不得把 `pending` 猜测为通过。
 7. `checks` 必须与输入的 `checks` 集合完全一致，每项恰好出现一次；输出字段必须符合 `gate-result.schema.json`，只输出 JSON，不输出解释文字或 markdown 代码块。
@@ -159,10 +159,11 @@ description: 对照冻结任务和实际提交独立裁决实现质量，决定�
     {"id": "contracts", "status": "PASS", "evidence_refs": ["delivery/x/contracts/C-01.yaml"]},
     {"id": "dependencies", "status": "PASS", "evidence_refs": [".flow/x/dev/abc/order-query/tasks.json"]},
     {"id": "release_order", "status": "FAIL", "evidence_refs": ["delivery/x/contracts/C-01.yaml"]},
-    {"id": "compatibility", "status": "FAIL", "evidence_refs": ["delivery/x/contracts/C-01.yaml"]}
+    {"id": "compatibility", "status": "PASS", "evidence_refs": ["delivery/x/contracts/C-01.yaml"]}
   ],
   "findings": [
     {
+      "check_id": "release_order",
       "severity": "Critical",
       "target": "C-01",
       "reason": "契约 order 将消费方 order-entry 排在提供方 order-query 之前，与升级顺序矛盾",

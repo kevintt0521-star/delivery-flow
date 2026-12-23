@@ -12,12 +12,12 @@ from graphlib import TopologicalSorter
 from pathlib import Path
 
 from . import git
-from .core import relative
+from .core import relative, safe_error
 from .model_router import resolve
 from .store import query
 
-VERSION = "1"
-PACKET_VERSION = "1"
+VERSION = "2"
+PACKET_VERSION = "2"
 
 CONTRACT_FIELDS = "provider consumers version request response errors null_behavior compatibility order".split()
 
@@ -25,8 +25,8 @@ INSTRUCTIONS = (
     "先阅读 precheck：status=fail 的检查已由编排器短路为 FAIL，不得改写为通过；"
     "status=pass 的可机械核验事实不得忽略或弱化，发现确凿反证时仍可判该检查 FAIL；"
     "status=pending 的检查必须读取 files 的 copy 快照独立裁决，不得猜测通过。"
-    "若输入包含 prior_recheck，逐项核对之前失败项是否已修复；未修复必须在对应检查判 FAIL，"
-    "并在 findings.recheck 中复述复验条件。"
+    "若输入包含 prior_recheck，逐项核对之前失败项是否已修复。未修复时，"
+    "路由返回 BLOCKED 并说明缺口，Spec 和 Dev 在对应检查判 FAIL 并填写 findings.recheck。"
     "逐项核对 checks，每项恰好出现一次；evidence_refs 只能引用 files 的原始键。"
     "原样返回 meta 各字段，只输出 schema 要求的 JSON。"
 )
@@ -81,8 +81,8 @@ def _finish(ctx, check_id, errors, ok_summary, evidence=None, recheck="修复预
 def _safe(ctx, check_id, fn):
     try:
         return fn(ctx)
-    except Exception as exc:  # precheck failures stay pending, never pass
-        return ctx.res(check_id, "pending", f"预检无法完成：{type(exc).__name__}: {exc}")
+    except Exception as exc:
+        return ctx.res(check_id, "error", f"预检无法完成：{type(exc).__name__}: {safe_error(exc)}")
 
 
 # ---------------------------------------------------------------------------
@@ -687,13 +687,10 @@ def _repo_tasks(ctx):
         commit = item.get("commit")
         jid = item.get("dispatch_id")
         if commit and jid:
-            try:
-                rows = query(
-                    "SELECT state,end_commit,requested_model,reported_model FROM jobs WHERE dispatch_id=%s",
-                    jid,
-                )
-            except Exception as exc:
-                return ctx.res("tasks", "pending", f"派发记录不可查：{exc}")
+            rows = query(
+                "SELECT state,end_commit,requested_model,reported_model FROM jobs WHERE dispatch_id=%s",
+                jid,
+            )
             if len(rows) != 1:
                 errors.append(f"{tid} 缺派发记录")
             else:
@@ -1129,11 +1126,11 @@ def build(w, stage, scope, checks, files):
     for check_id in checks:
         fn = table.get(check_id)
         if fn is None:
-            results.append(ctx.res(check_id, "pending", f"未知检查项 {check_id}"))
+            results.append(ctx.res(check_id, "error", f"未知检查项 {check_id}"))
             continue
         results.append(_safe(ctx, check_id, fn))
     statuses = {item["status"] for item in results}
-    overall = "fail" if "fail" in statuses else "pending" if "pending" in statuses else "pass"
+    overall = next((status for status in ("error", "fail", "pending") if status in statuses), "pass")
     return {
         "packet_version": PACKET_VERSION,
         "precheck_version": VERSION,
@@ -1156,7 +1153,9 @@ def enforce(report, packet):
         for check in report.get("checks") or []:
             if isinstance(check, dict) and check.get("id") in fail_ids and check.get("status") != "FAIL":
                 raise ValueError(f"模型未维持确定性失败检查 {check.get('id')}")
-    if packet.get("stage") == "route":
+    if packet.get("overall") == "error":
+        raise ValueError("预检执行异常，回执无效")
+    if packet.get("stage") == "route" and report.get("route") != "BLOCKED":
         expected = None
         for check in checks:
             if isinstance(check, dict) and check.get("id") == "route" and isinstance(check.get("actual"), dict):

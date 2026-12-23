@@ -103,9 +103,9 @@ def _make_blocker(stage, action, exc):
         findings = exc.findings or []
         if findings:
             blocker["findings"] = findings
-            rechecks = [str(item["recheck"]) for item in findings if isinstance(item, dict) and item.get("recheck")]
-            if rechecks:
-                blocker["recheck"] = rechecks
+        rechecks = exc.recheck or [item["recheck"] for item in findings if item.get("recheck")]
+        if rechecks:
+            blocker["recheck"] = rechecks
         if exc.logs:
             blocker["review_logs"] = exc.logs
             blocker["review_id"] = Path(exc.logs).name
@@ -167,7 +167,7 @@ class Workflow:
                 confirmation["gap_seconds"] = gap
                 confirmation["ready_at"] = float(info.get("issued_at", 0)) + gap
             token = (confirmation or {}).get("token")
-            cmd = f"approve {k} {s} {self.rev}" + (f" --confirm-token {token}" if token else "")
+            cmd = f"approve {k} {s} {self.rev}" + (f" --confirm-token={token}" if token else "")
         elif s == "archive":
             cmd = f"archive {k}"
         elif s in ("dev", "test", "deploy"):
@@ -235,7 +235,7 @@ class Workflow:
             d["confirmation"] = dict(
                 stage=s,
                 revision=newrev,
-                token=secrets.token_urlsafe(18),
+                token=secrets.token_hex(18),
                 issued_at=time.time(),
                 input_digest=ref.get("input_digest") if isinstance(ref, dict) else None,
             )
@@ -258,10 +258,11 @@ class Workflow:
                         "UPDATE candidates SET state='INVALID' WHERE change_id=%s AND revision<=%s AND state!='INVALID'",
                         (k, v),
                     )
-            if s in ("prd", "route") and ref and not reopen:
+            if s in ("prd", "route") and ref and not reopen and (state == "WAITING" or target):
+                c.execute("DELETE FROM repo_scopes WHERE change_id=%s AND scope_revision=%s", (k, v))
                 for r in d.get("repos", {}).values():
                     c.execute(
-                        "INSERT INTO repo_scopes VALUES(%s,%s,%s,%s,%s,%s) ON DUPLICATE KEY UPDATE details=VALUES(details)",
+                        "INSERT INTO repo_scopes VALUES(%s,%s,%s,%s,%s,%s)",
                         (k, v, r["repo_id"], r["access"], r["base_commit"], dump(r)),
                     )
             record = "REOPEN" if reopen else "APPROVED" if approved else state
@@ -355,13 +356,15 @@ class Workflow:
             self.data["stage_failures"].pop(self.stage, None)
         self.save(state, path[path.index(self.stage) + 1], approved)
 
-    def validate(self):
+    def validate(self, *, checking=False):
         d = self.data
         for stage, ref in d["refs"].items():
+            if checking and stage == self.stage and stage not in d["approvals"]:
+                continue
             verify(ref, d["approvals"].get(stage, ref["revision"]), d.get("progress_file"))
-        if "roots" in d:
+        if "roots" in d and not (checking and self.stage in ("route", "prd")):
             require(scope.registry(self.cfg, d["repos"]) == d["roots"], "仓库或基线变化，请重新确认范围")
-        if "policy" in d:
+        if "policy" in d and not (checking and self.stage in ("route", "spec")):
             require(
                 policy(self.cfg, d["repos"]) == d["policy"] and fingerprint(self.cfg) == d["config_digest"],
                 "模型或配置变化，请重审计划",
@@ -427,6 +430,8 @@ class Workflow:
                 f"BLOCKED 路由冲突 {want} {report}",
             )
             self.route = want
+            for key in ("tasks", "policy", "plan_revision", "config_digest"):
+                d.pop(key, None)
             files += logs
             d.setdefault("gates", {})[s] = report["review_id"]
             if want != "FULL":
@@ -437,6 +442,9 @@ class Workflow:
                 d.update(info)
                 files += extra
             if want != "LITE_DIRECT":
+                if want == "FULL":
+                    for key in ("repos", "roots", "cases", "contracts"):
+                        d.pop(key, None)
                 self.register(files)
                 self.advance()
                 return
@@ -466,11 +474,11 @@ class Workflow:
             files.append(atomic(self.root / str(self.rev) / "routing.json", preview(p, tasks)))
             if s == "spec":
                 files.append(atomic(self.root / str(self.rev) / "strict.json", openspec.strict(self.id)))
-                files.extend(name for ref in d["refs"].values() for name in ref["files"])
+                files.extend(name for stage, ref in d["refs"].items() if stage != s for name in ref["files"])
                 report, logs = gates.review(self, s, "change", files)
                 files += logs
                 d["gates"][s] = report["review_id"]
-        self.validate()
+        self.validate(checking=True)
         self.register(files)
         d.pop("errors", None)
         d.pop("blockers", None)
@@ -691,7 +699,11 @@ def handle(a, k):
         deploy(w, True)
         log_event(k, "rollback", stage="deploy", revision=before_rev, state=w.state, result="OK")
         return w.status()
-    if a.stage != s or w.state in ["WAITING", "MANUAL", "ARCHIVED", "ROLLED_BACK"]:
+    if (
+        a.stage != s
+        or w.state in ("MANUAL", "ARCHIVED", "ROLLED_BACK")
+        or (w.state == "WAITING" and a.action != "check")
+    ):
         raise Refused("当前阶段不允许")
     if a.action == "plan" and s == "dev":
         w.validate()
@@ -707,8 +719,10 @@ def handle(a, k):
         raise Refused("仅支持开发派发")
     started_rev = w.rev
     try:
-        w.validate()
         if a.action == "check":
+            if w.state == "WAITING":
+                w.save("READY")
+            w.validate(checking=True)
             w.check()
             log_event(
                 k,
@@ -720,6 +734,7 @@ def handle(a, k):
                 detail={"stage_after": w.stage, "revision_after": w.rev, "route": w.route},
             )
             return w.status()
+        w.validate()
         if s == "dev":
             from .dispatcher import dispatch
 

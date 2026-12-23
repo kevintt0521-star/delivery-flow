@@ -297,6 +297,7 @@ class DB(unittest.TestCase):
         self.assertEqual(confirmation["stage"], "route")
         self.assertEqual(confirmation["revision"], state["revision"])
         token = confirmation["token"]
+        self.assertRegex(token, r"^[0-9a-f]{36}$")
         self.assertIn("--confirm-token", state["next"])
         flow("approve", k, "route", state["revision"], fail=True)
         flow("approve", k, "route", state["revision"], "--confirm-token", "wrong", fail=True)
@@ -307,6 +308,65 @@ class DB(unittest.TestCase):
         self.assertEqual(result["stage"], "dev")
         after = flow("status", k, "--json")
         self.assertIsNone(after["confirmation"])
+
+    def test_recheck_replaces_confirmation_and_regenerates_task_index(self):
+        setup(self.tmp)
+        k = self.k
+        flow("begin", k)
+        prepare(k, "LITE_PROPOSE")
+        flow("check", k, "route")
+        first = flow("check", k, "spec")
+        tasks_path = Path("delivery") / k / "tasks.json"
+        original = read(tasks_path)
+        updated = [original[0] | {"expected": "completed 仅返回订单 1"}]
+        atomic(tasks_path, updated)
+        second = flow("check", k, "spec")
+        self.assertEqual(first["revision"], second["revision"])
+        self.assertNotEqual(first["confirmation"]["token"], second["confirmation"]["token"])
+        self.assertNotEqual(first["confirmation"]["input_digest"], second["confirmation"]["input_digest"])
+        flow(
+            "approve",
+            k,
+            "spec",
+            first["revision"],
+            "--confirm-token",
+            first["confirmation"]["token"],
+            fail=True,
+        )
+        atomic(tasks_path, [])
+        flow("check", k, "spec", fail=True)
+        self.assertIsNone(flow("status", k)["confirmation"])
+        atomic(tasks_path, updated)
+        third = flow("check", k, "spec")
+        flow(
+            "approve",
+            k,
+            "spec",
+            second["revision"],
+            "--confirm-token",
+            second["confirmation"]["token"],
+            fail=True,
+        )
+        self.assertEqual(approve(k, "spec", third["revision"])["stage"], "dev")
+
+    def test_route_blocked_keeps_gate_reason_and_recheck(self):
+        setup(self.tmp)
+        k = self.k
+        flow("begin", k)
+        prepare(k, "LITE_DIRECT")
+        Path("route-blocked").touch()
+        self.assertIn("FAIL", flow("check", k, "route", fail=True))
+        state = flow("status", k)
+        self.assertEqual((state["stage"], state["state"]), ("route", "BLOCKED"))
+        blocker = state["blockers"][0]
+        self.assertEqual(blocker["code"], "gate_fail")
+        self.assertIn("验收证据缺失", blocker["message"])
+        self.assertIn("补齐验收证据", blocker["recheck"][0])
+        receipt = read(Path(blocker["review_logs"]) / "result.json")
+        self.assertEqual(receipt["route"], "BLOCKED")
+        self.assertEqual(
+            store.query("SELECT verdict FROM gate_reviews WHERE change_id=%s", k)[0]["verdict"], "FAIL"
+        )
 
     def test_blockers_history_and_retry(self):
         setup(self.tmp)

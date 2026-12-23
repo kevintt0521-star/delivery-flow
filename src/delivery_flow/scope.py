@@ -5,7 +5,7 @@ from pathlib import Path
 import yaml
 
 from . import superpowers
-from .core import atomic, dump, ident, read, relative, require, run, schema
+from .core import atomic, digest, dump, ident, read, relative, require, run, schema
 
 
 def registry(cfg, ids=None):
@@ -200,10 +200,19 @@ def plan(folder, data, route, change):
                         "",
                     ]
                 )
-        expected = "\n".join(lines) + "\n"
-        if not index.exists():
-            atomic(index, expected.encode())
-        require(index.read_text() == expected, f"{index} 与分仓任务不一致 {list(tasks)}")
+        expected = ("\n".join(lines) + "\n").encode()
+        if index.exists():
+            current = index.read_bytes()
+            frozen = data.get("refs", {}).get("spec", {}).get("files", {}).get(str(index), {})
+            generated = data.get("generated_tasks_digest", frozen.get("sha"))
+            require(
+                current == expected or digest(current) == generated, f"{index} 与分仓任务不一致 {list(tasks)}"
+            )
+            if current != expected:
+                atomic(index, expected)
+        else:
+            atomic(index, expected)
+        data["generated_tasks_digest"] = digest(expected)
         if not full:
             superpowers.validate_plan(index, items)
         specs = list(change.glob("specs/*/spec.md"))

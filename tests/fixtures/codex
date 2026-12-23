@@ -80,6 +80,8 @@ else:
             unknowns=[],
             evidence_refs=refs,
         )
+        if Path("route-blocked").exists():
+            result.update(route="BLOCKED", reasons=["验收证据缺失"], unknowns=["补齐验收证据"])
     else:
         result = meta | dict(
             verdict="PASS",
@@ -87,14 +89,32 @@ else:
             findings=[],
         )
     if Path("cross-fail").exists() and meta["scope"] == "cross-repo":
+        result["checks"][0]["status"] = "FAIL"
         result.update(
             verdict="FAIL",
             findings=[
-                dict(severity="Critical", target="C-01", reason="conflict", recheck="review both sides")
+                dict(
+                    check_id=result["checks"][0]["id"],
+                    severity="Critical",
+                    target="C-01",
+                    reason="conflict",
+                    recheck="review both sides",
+                )
             ],
         )
     if Path("fail-gate").exists():
         result["verdict"] = "FAIL"
+        result["checks"][0]["status"] = "FAIL"
+        check_id = result["checks"][0]["id"]
+        result["findings"] = [
+            dict(
+                check_id=check_id,
+                severity="Important",
+                target="fixture",
+                reason="fixture failure",
+                recheck="rerun the fixture",
+            ),
+        ]
     if Path("stale").exists():
         result["input_digest"] = "stale"
     if Path("self").exists():

@@ -16,24 +16,24 @@ description: 对照技术需求、代码事实和路由策略独立判断轻量�
 
 ```json
 {
-  "packet_version": "1",
+  "packet_version": "2",
   "stage": "route",
   "scope": "change",
   "checks": [
-    {"id": "inputs", "status": "pass|fail|pending", "summary": "...", "evidence_refs": ["..."]},
+    {"id": "inputs", "status": "pass|fail|pending|error", "summary": "...", "evidence_refs": ["..."]},
     {"id": "route", "status": "pass", "summary": "...", "actual": {"route": "LITE_DIRECT", "affected_repos": ["..."]}}
   ],
-  "overall": "pass|fail|pending"
+  "overall": "pass|fail|pending|error"
 }
 ```
 
 - `files`：`{原始路径键: {"copy": 快照路径, "sha": 摘要}}`。读取 `copy` 指向的快照，引用时必须使用**原始路径键**。
 - `instructions`：本次调用说明。
-- `prior_recheck`（可选）：上一轮失败回执中的复验条件列表。存在时必须逐项核对是否已解决；未解决必须在对应检查判 FAIL，并在 `findings[].recheck` 中复述复验条件。
+- `prior_recheck`（可选）：上一轮失败回执中的复验条件列表。存在时必须逐项核对是否已解决；仍有缺口时返回 `BLOCKED`，在 `reasons` 说明原因，在 `unknowns` 列出需要补齐的事实。
 
 ## precheck 使用规则
 
-1. `status=fail` 的检查：编排器已短路为确定性 FAIL，不调用你；任何情况下都不得把 `fail` 改写为通过。
+1. `status=fail` 的检查：编排器已短路为确定性 FAIL，不调用你。预检异常标为 `error`，编排器记录 ERROR 并停止派发。
 2. `status=pass` 的事实：作为已核依据，不得忽略或弱化；只有发现确凿反证时才可判该检查不通过，并引用快照证据。
 3. `status=pending` 或缺失：必须读取 `files` 证据独立判断，证据不足不得猜测通过。
 4. 预检 packet 与 `route-input.json` / `scan.json` 冲突时按 fail-closed 处理，不返回通过性路线。
@@ -72,7 +72,7 @@ description: 对照技术需求、代码事实和路由策略独立判断轻量�
 - 命中任一：多仓（`len(repos) > 1`）、`risks` 非空、`local=false`、`reversible=false`、显式 `full=true` → `FULL`；
 - 否则单仓、无风险、本地、可逆：`proposal=true` 或 `baseline_change=true` → `LITE_PROPOSE`，否则 `LITE_DIRECT`。
 
-`precheck` 的 `route` 检查若给出 `actual.route`，你的结论必须与它一致；不一致视为无效回执。
+选择可继续的路线时必须与 `precheck` 的 `actual.route` 一致。独立审查发现缺口时可返回 `BLOCKED`，并指明所缺证据。
 
 ## 裁决规则
 

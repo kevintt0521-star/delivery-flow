@@ -3,9 +3,10 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
-from delivery_flow import precheck
-from delivery_flow.gates import CHECKS, _deterministic_failure
+from delivery_flow import gates, precheck
+from delivery_flow.gates import CHECKS, _deterministic_failure, validate_gate
 
 
 def workspace(tmp, route="LITE_PROPOSE", data=None):
@@ -81,6 +82,50 @@ def spec_data(**overrides):
 class Precheck(unittest.TestCase):
     def setUp(self):
         self.tmp = self.enterContext(tempfile.TemporaryDirectory())
+
+    def test_precheck_error_does_not_dispatch_or_consume_model(self):
+        w = workspace(self.tmp)
+        checker = precheck._CHECKERS[("spec", "change")]
+
+        def unreadable(ctx):
+            raise OSError("receipt unreadable")
+
+        with (
+            patch.dict(checker, strict=unreadable),
+            patch.object(gates, "query", return_value=1) as db,
+            patch.object(gates, "review_model") as model,
+            patch.object(gates, "invoke") as invoke,
+        ):
+            with self.assertRaisesRegex(gates.GateFailure, "^ERROR.*strict"):
+                gates.review(w, "spec", "change", [])
+        model.assert_not_called()
+        invoke.assert_not_called()
+        packet = json.loads(next(w.root.glob("reviews/*/precheck.json")).read_text())
+        self.assertEqual(packet["overall"], "error")
+        self.assertEqual(db.call_args.args[1], "ERROR")
+
+    def test_route_gate_can_block_a_proposed_route(self):
+        packet = {
+            "stage": "route",
+            "checks": [{"id": "route", "status": "pass", "actual": {"route": "LITE_DIRECT"}}],
+        }
+        precheck.enforce({"route": "BLOCKED"}, packet)
+        with self.assertRaisesRegex(ValueError, "不一致"):
+            precheck.enforce({"route": "LITE_PROPOSE"}, packet)
+
+    def test_failed_checks_need_linked_findings_with_recheck(self):
+        checks = [dict(id=key, status="FAIL", evidence_refs=["x"]) for key in ("plan", "strict")]
+        report = dict(verdict="FAIL", checks=checks, findings=[])
+        finding = dict(
+            check_id="plan", severity="Critical", target="tasks.md", reason="缺用例", recheck="补齐"
+        )
+        with self.assertRaisesRegex(ValueError, "缺少.*finding"):
+            validate_gate(report, ["plan", "strict"], {"x": {}})
+        report["findings"] = [finding, finding | {"check_id": "strict", "recheck": " "}]
+        with self.assertRaisesRegex(ValueError, "复验"):
+            validate_gate(report, ["plan", "strict"], {"x": {}})
+        report["findings"][1]["recheck"] = "重跑严格校验"
+        validate_gate(report, ["plan", "strict"], {"x": {}})
 
     def test_readonly_repo_write_task_fails_constraints(self):
         data = spec_data()
@@ -226,7 +271,12 @@ class Precheck(unittest.TestCase):
         packet = dict(
             stage="spec",
             checks=[
-                {"id": "constraints", "status": "fail", "summary": "只读仓出现写任务", "recheck": "移除写任务"},
+                {
+                    "id": "constraints",
+                    "status": "fail",
+                    "summary": "只读仓出现写任务",
+                    "recheck": "移除写任务",
+                },
                 {"id": "plan", "status": "pass", "summary": "ok"},
                 {"id": "models", "status": "pending", "summary": "待判断"},
             ],
@@ -265,7 +315,7 @@ class Precheck(unittest.TestCase):
         explore.write_text("explore", encoding="utf-8")
         with (
             patch.object(gates, "query", return_value=1),
-            patch.object(gates, "review_model", return_value="stub-model"),
+            patch.object(gates, "review_model", side_effect=AssertionError("确定性失败无需配置模型")),
             patch.object(gates, "invoke", side_effect=AssertionError("LLM 不应被调用")),
         ):
             with self.assertRaisesRegex(ValueError, r"^FAIL"):
