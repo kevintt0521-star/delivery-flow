@@ -1,0 +1,66 @@
+max_parallel = 4
+max_fix_rounds = 2
+confirm_gap_seconds = 15
+route_model_env = "FLOW_ROUTE_MODEL"
+spec_gate_model_env = "FLOW_SPEC_GATE_MODEL"
+dev_gate_model_env = "FLOW_DEV_GATE_MODEL"
+
+[retry_policy]
+default = 2
+spec = 2
+dev = 2
+
+[models]
+general = "FLOW_DEFAULT_MODEL"
+design = "FLOW_DESIGN_MODEL"
+coding = "FLOW_IMPLEMENT_MODEL"
+testing = "FLOW_TEST_MODEL"
+query = "FLOW_QUERY_MODEL"
+regression = "FLOW_QUERY_TEST_MODEL"
+special = "FLOW_SPECIAL_MODEL"
+
+[routing]
+default = "general"
+dev_override_allowlist = ["general", "coding", "testing", "query", "regression", "special"]
+
+[routing.nodes]
+"spec.design" = "design"
+"dev.implement" = "coding"
+"dev.test" = "testing"
+
+[repos.order-query]
+path = "../order-query"
+base_ref = "main"
+verify = [["python3", "-m", "unittest", "discover", "-s", "tests"]]
+build = ["python3", "-m", "zipapp", "src", "-m", "query:main", "-o", "order-query.pyz"]
+artifact = "order-query.pyz"
+
+[repos.order-query.nodes]
+"dev.implement" = "query"
+"dev.test" = "regression"
+
+[repos.order-entry]
+path = "../order-entry"
+base_ref = "main"
+verify = [["python3", "-m", "unittest", "discover", "-s", "tests"]]
+build = ["python3", "-m", "zipapp", "src", "-m", "entry:main", "-o", "order-entry.pyz"]
+artifact = "order-entry.pyz"
+
+[repos.order-entry.nodes]
+"spec.design" = "general"
+
+[repos.order-audit]
+path = "../order-audit"
+base_ref = "main"
+read_only = true
+
+[integration]
+command = ["python3", "tools/integration.py"]
+
+[qa]
+command = ["python3", "tools/qa.py"]
+
+[release]
+adapter = ["python3", "tools/release.py"]
+environment = "demo"
+production_enabled = false
