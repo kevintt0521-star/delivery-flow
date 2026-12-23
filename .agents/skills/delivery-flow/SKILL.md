@@ -241,16 +241,16 @@ python -c 'import sys,yaml,json; print(json.dumps(yaml.safe_load(sys.stdin),sort
 ```
 
 - 用户明确确认后，重新 `flow status <id> --json` 确认仍为 `WAITING`、`revision` 一致、`confirmation.input_digest` 未变化且已到 `ready_at`，再用 `status.confirmation.token` 执行 `flow approve <id> <stage> <revision> --confirm-token <token>`。
-- 若 revision 已变化、状态不是 `WAITING` 或令牌已失效（重新 check 会换发新令牌），不要用旧令牌强行批准；重新展示当前状态。
+- 若 revision 已变化、状态不是 `WAITING` 或令牌已失效（重新 check 会先撤销旧令牌，通过后再签发新令牌），不要用旧令牌强行批准；重新展示当前状态。
 - 用户提出修改意见时：不批准；修改 `delivery/<id>/` 或 `openspec/changes/<id>/` 源文件后重新 `flow check`（需要回退已批准阶段时用 `flow reopen`），再走确认卡。
 
 ## 阻断与失败处理
 
 ### 门禁与预检
 
-- `flow check route`、`flow check spec`、`flow run dev` 的审查由控制器执行：先做确定性预检（route：inputs/registry/route；spec：traceability/case_coverage/constraints/contracts/plan/models/strict；dev 单仓：head/tasks/diff/tests/regression；cross-repo：contracts/dependencies/release_order/compatibility），确定性失败会短路为 FAIL 且不可被模型推翻；只有 `pending`/语义项由只读 gate 模型裁决。
+- `flow check route`、`flow check spec`、`flow run dev` 的审查由控制器执行：先做确定性预检（route：inputs/registry/route；spec：traceability/case_coverage/constraints/contracts/plan/models/strict；dev 单仓：head/tasks/diff/tests/regression；cross-repo：contracts/dependencies/release_order/compatibility），确定性失败会短路为 FAIL，预检执行异常记为 ERROR，这两种情况都不派发模型。其余检查交由只读 Gate 核对证据并做语义裁决。
 - 审查结果在 `.flow/<id>/reviews/<review_id>/`：`precheck.json`（确定性 packet）、`result.json`（最终回执）、`input.json`、`events.jsonl`、`stderr`。**只读排障，不得修改或伪造**。
-- FAIL 看 `result.json` 的 `findings`（`severity / target / reason / recheck`）；ERROR 看 `stderr` 与 `events.jsonl`；两者都使 `state=BLOCKED`（重复失败超过 `retry_policy` 变 `MANUAL`）。`status.blockers[0]` 是结构化对象：`code`（`gate_fail/gate_error/validation/execution/infra`）、`decision`（`REPAIR/NEEDS_HUMAN`）、`attempt`、`retry_limit`、`review_id`/`review_logs`、`findings`、`recheck`；`status.retry` 给出当前阶段失败计数与上限，`status.history` 给出 `attempts`（每次 WAITING/APPROVED/BLOCKED/REOPEN 等）与 `events`（begin/check/approve/run/reopen/archive 及 REFUSED/失败结果）时间线。修复上游材料/实现后重新执行对应 `check`/`run`，或按需 `reopen`。
+- Route Gate 阻断看 `result.json` 的 `reasons` 和 `unknowns`。Spec 和 Dev 的 FAIL 看 `findings`（`check_id / severity / target / reason / recheck`）；ERROR 看 `stderr` 与 `events.jsonl`；两者都使 `state=BLOCKED`（重复失败超过 `retry_policy` 变 `MANUAL`）。`status.blockers[0]` 是结构化对象：`code`（`gate_fail/gate_error/validation/execution/infra`）、`decision`（`REPAIR/NEEDS_HUMAN`）、`attempt`、`retry_limit`、`review_id`/`review_logs`、`findings`、`recheck`；`status.retry` 给出当前阶段失败计数与上限，`status.history` 给出 `attempts`（每次 WAITING/APPROVED/BLOCKED/REOPEN 等）与 `events`（begin/check/approve/run/reopen/archive 及 REFUSED/失败结果）时间线。修复上游材料/实现后重新执行对应 `check`/`run`，或按需 `reopen`。
 
 ### 常见错误对照
 

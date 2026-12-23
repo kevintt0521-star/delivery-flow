@@ -117,11 +117,11 @@ find .flow/"$id"/dev -name review.diff
 
 在 Codex 中输入 `$delivery-flow 开始探索 <需求>`。也可直接按下面的命令走。每次 check 后查看 status 的 stage、state、revision 和 evidence。WAITING 表示需要人核对批准内容，以下示例中的修订号按首次无回退的情况填写。修订后要换成当前值。
 
-WAITING 时 `flow status <id> --json` 的 `confirmation.token` 是一次性确认令牌，`flow approve` 必须携带 `--confirm-token <token>`，且距签发已满 `confirm_gap_seconds`（默认 15 秒，可用环境变量 `FLOW_CONFIRM_GAP_SECONDS` 覆盖）。重新 check 会换发新令牌；旧令牌、错误令牌、内容变化或等待不足都会被拒绝。下方示例用 `<token>` 表示从当前 status 读取的令牌。
+WAITING 时 `flow status <id> --json` 的 `confirmation.token` 是一次性确认令牌。`flow approve` 必须携带 `--confirm-token <token>`，且距签发已满 `confirm_gap_seconds`（默认 15 秒，可用环境变量 `FLOW_CONFIRM_GAP_SECONDS` 覆盖）。改稿后重新检查当前阶段，旧令牌立即失效，通过后签发新令牌。下方示例用 `<token>` 表示从当前 status 读取的令牌。
 
 1. `flow begin` 生成 delivery/变更名 下的 explore.md 和 route-input.json。补齐目标、受影响仓、验收和风险。把迁移、权限、资金、隐私、契约变化等风险逐项填到 risks。未确认的问题填 unknowns。可在 author_threads 填入作者线程 ID。
 2. 参照 templates 填写 cases.json、repo-scope.json。轻量路径还可直接把范围数组放在 route-input.json 的 scope。base_commit 填 HEAD 时首次检查会替换成注册基线。完整路径补充 prd.md，正文包含需求与用例 ID，影响表自动生成。跨仓契约放 contracts/契约ID.yaml。
-3. 轻量任务使用 tasks.json。正式提案用 OpenSpec Propose 创建或续写同名变更，填写 proposal.md、design.md 和 specs 下的行为差量，标明需求与用例 ID。留空的任务索引应从生成前的目录移出，首次 check spec 会在 tasks.md 缺失时生成，已有索引逐字核对。
+3. 轻量任务使用 tasks.json。正式提案用 OpenSpec Propose 创建或续写同名变更，填写 proposal.md、design.md 和 specs 下的行为差量，标明需求与用例 ID。首次 check spec 会在 tasks.md 缺失时生成索引。源任务变化时，控制器会更新自己生成的索引。索引被手工修改且与源任务不符时，检查会提示冲突。
 4. 完整路径为每个可写仓准备 repos/仓名 下的 constraints.md、design.md、tasks.md、plan.md。前两者注明适用 AGENTS.md、依赖清单路径。设计写明需求、契约 ID 和契约规范化 JSON（可用 `python -c 'import sys,yaml,json; print(json.dumps(yaml.safe_load(sys.stdin),sort_keys=True,ensure_ascii=False))' < 文件.yaml`）。tasks.md 放一个 JSON 数组，可包在 json 代码块中，格式见 templates/tasks.json。plan.md 使用 [Superpowers 计划模板](templates/plan.md)，每个仓按 tasks.md 数组顺序从 1 编号，标题如 `### Task 1: T-02`。完整示例见 [demo.py](tools/demo.py)。
 
 ### 轻量直接开发
