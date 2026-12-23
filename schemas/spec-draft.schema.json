@@ -1,0 +1,20 @@
+{
+  "type": "object",
+  "properties": {
+    "artifacts": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string"},
+          "content": {"type": "string"}
+        },
+        "required": ["id", "content"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["artifacts"],
+  "additionalProperties": false
+}

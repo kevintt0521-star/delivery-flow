@@ -421,7 +421,7 @@ class Workflow:
                 f / "explore.md",
                 atomic(self.root / str(self.rev) / "scan.json", roots),
             ]
-            report, logs = gates.review(self, s, "change", files)
+            report, logs = gates.review(self, s, "change", files, repo=next(iter(roots)) if len(roots) == 1 else None)
             require(
                 not report["unknowns"]
                 and report["route"] == want
@@ -475,7 +475,10 @@ class Workflow:
             if s == "spec":
                 files.append(atomic(self.root / str(self.rev) / "strict.json", openspec.strict(self.id)))
                 files.extend(name for stage, ref in d["refs"].items() if stage != s for name in ref["files"])
-                report, logs = gates.review(self, s, "change", files)
+                repos = d["repos"]
+                report, logs = gates.review(
+                    self, s, "change", files, repo=next(iter(repos)) if len(repos) == 1 else None
+                )
                 files += logs
                 d["gates"][s] = report["review_id"]
         self.validate(checking=True)
@@ -684,6 +687,18 @@ def handle(a, k):
         result = replay(w, a)
         if result is not None:
             return result
+    if a.action == "run" and a.stage in ("spec.design", "spec.tasks"):
+        from .spec_author import author
+
+        expected = "design" if a.stage == "spec.design" and w.route == "FULL" else "spec"
+        if s != expected or w.state not in ("READY", "BLOCKED") or not a.repo or not w.data.get("repos"):
+            raise Refused("当前阶段不能起草 Spec，必须指定 --repo")
+        if any((a.task, a.node, a.model_for, a.request_id)):
+            raise Refused("起草 Spec 只接受 --repo")
+        w.validate(checking=True)
+        result = author(w, a.stage, a.repo)
+        log_event(k, "run", stage=s, revision=w.rev, state=w.state, result="DRAFTED", detail=result)
+        return result
     if a.action == "archive":
         from .release import archive
 

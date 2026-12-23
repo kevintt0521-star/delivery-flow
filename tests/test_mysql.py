@@ -1,5 +1,6 @@
 """Run only against a disposable MySQL database after flow db migrate."""
 
+import json
 import os
 import subprocess
 import tempfile
@@ -222,7 +223,7 @@ class DB(unittest.TestCase):
         d["done"] = {}
         a = SimpleNamespace(request_id="crash", model_for=["T-01=special"], repo=None, task=None, node=None)
         jobs = dispatcher.register(w, a, d["tasks"], {"T-01": "special"}, ["T-01"], True)
-        tid, jid, logs, model, inputs = jobs[0]
+        tid, jid, logs, model, inputs, effort = jobs[0]
         self.assertEqual(dispatcher.replay(w, a)["dispatches"][0]["dispatch_id"], jid)
         store.query(
             "UPDATE jobs SET state='RUNNING',pgid=%s,start_marker='unknown' WHERE dispatch_id=%s",
@@ -252,6 +253,10 @@ class DB(unittest.TestCase):
         self.assertEqual(d["done"][tid]["commit"], sha)
         self.assertEqual(len(store.query("SELECT * FROM jobs WHERE change_id=%s", k)), 1)
         self.assertEqual(model, "flow_special_model")
+        self.assertEqual(effort, "high")
+        self.assertEqual(read(logs / "model.json")["reasoning_effort"], effort)
+        event = json.loads((logs / "events.jsonl").read_text().splitlines()[0])
+        self.assertEqual(event["effort"], effort)
         self.assertEqual(read(logs / "input.json")["task"]["task_id"], tid)
         store.query("UPDATE jobs SET reported_model='wrong' WHERE dispatch_id=%s", jid)
         with self.assertRaises(ValueError):
@@ -447,3 +452,41 @@ class DB(unittest.TestCase):
         approve(k, "prd", 2, fail=True)
         flow("run", k, "dev", fail=True)
         self.assertFalse((Path(".flow") / k / "worktrees/index").exists())
+
+    def test_repo_models_cover_spec_authors_and_single_repo_gates(self):
+        setup(self.tmp)
+        k = self.k
+        cfg = Path("workflow.toml")
+        cfg.write_text(
+            cfg.read_text().replace(
+                '"dev.implement" = "query"\n"dev.test" = "regression"',
+                '"dev.*" = "coding"\n"spec.*" = "query"\n"gate.*" = "query"',
+            )
+        )
+        flow("begin", k)
+        prepare(k, "LITE_PROPOSE")
+        flow("check", k, "route")
+        for node in ("spec.design", "spec.tasks"):
+            draft = flow("run", k, node, "--repo", "order-query")
+            self.assertTrue(draft["files"])
+            self.assertEqual(
+                read(Path(draft["logs"]) / "model.json"),
+                {"model": "flow_query_model", "reasoning_effort": "medium"},
+            )
+        flow("check", k, "spec")
+        approve(k, "spec")
+        flow("run", k, "dev")
+        root = Path(".flow") / k
+        reviews = list((root / "reviews").glob("*/model.json"))
+        self.assertEqual(len(reviews), 3)
+        for params in reviews:
+            self.assertEqual(read(params), {"model": "flow_query_model", "reasoning_effort": "medium"})
+        worker_model = next((root / "jobs").glob("*/model.json"))
+        self.assertEqual(read(worker_model), {"model": "flow_implement_model", "reasoning_effort": "medium"})
+        row = store.query("SELECT payload FROM runs WHERE change_id=%s", k)[0]
+        author_threads = {
+            json.loads(events.read_text().splitlines()[0])["thread_id"]
+            for events in (root / "spec-authors").glob("*/events.jsonl")
+        }
+        self.assertEqual(len(author_threads), 2)
+        self.assertEqual(set(json.loads(row["payload"])["authors"]), author_threads | {"author"})
