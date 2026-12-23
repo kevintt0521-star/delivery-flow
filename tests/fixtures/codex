@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Deterministic CLI double in a disposable control repository."""
+
+import json
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+
+if "--version" in sys.argv:
+    print("fixture")
+    sys.exit()
+
+
+def arg(name):
+    return sys.argv[sys.argv.index(name) + 1]
+
+
+p = json.load(sys.stdin)
+thread = uuid.uuid4().hex
+if "task" in p:
+    assert arg("--sandbox") == "workspace-write"
+    t = p["task"]
+    k = t["task_id"]
+    if Path("fail-" + k).exists():
+        sys.exit(4)
+    source, test = map(Path, t["paths"])
+    cases = {
+        "T-01": (
+            "select('completed')",
+            [1],
+            "return [1] if status=='completed' else [1,2] if status=='' else 400",
+        ),
+        "T-02": ("accepts('invalid')", False, "return status in ('completed','pending')"),
+        "T-03": (
+            "select('pending')",
+            [2],
+            "return [2] if status=='pending' else [1] if status=='completed' else [1,2] if status=='' else 400",
+        ),
+        "T-04": ("accepts('')", True, "return status in ('','completed','pending')"),
+    }
+    expr, expected, implementation = cases[k]
+    if test.exists() and k == "T-04":
+        expr, implementation = "accepts(None)", "return status in (None,'','completed','pending')"
+    with test.open("a") as out:
+        out.write(
+            f"import unittest\nfrom src import {source.stem} as service\nclass Test{test.stat().st_size}(unittest.TestCase):\n def test_status(self): self.assertEqual(service.{expr},{expected!r})\n"
+        )
+
+    def verify():
+        cmd = t["verify"][0]
+        proc = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        return proc.returncode, " ".join(cmd) + "\n" + proc.stdout
+
+    code, red = verify()
+    assert code and "AssertionError" in red, red
+    lines = source.read_text().splitlines()
+    lines[2] = "    " + implementation
+    source.write_text("\n".join(lines) + "\n")
+    code, green = verify()
+    assert code == 0, green
+    result = dict(task_id=k, red=red, green=green, risks=[])
+else:
+    assert arg("--sandbox") == "read-only" and "resume" not in sys.argv
+    meta = p["meta"]
+    files = p["files"]
+    refs = [next(iter(files))]
+    if meta["stage"] == "route":
+        f = json.loads(
+            Path(next(v["copy"] for k, v in files.items() if k.endswith("route-input.json"))).read_text()
+        )
+        from delivery_flow.workflow import route
+
+        result = meta | dict(
+            route=route(f),
+            reasons=["fixture"],
+            affected_repos=f["repos"],
+            risks=f["risks"],
+            unknowns=[],
+            evidence_refs=refs,
+        )
+    else:
+        result = meta | dict(
+            verdict="PASS",
+            checks=[dict(id=i, status="PASS", evidence_refs=refs) for i in p["checks"]],
+            findings=[],
+        )
+    if Path("cross-fail").exists() and meta["scope"] == "cross-repo":
+        result.update(
+            verdict="FAIL",
+            findings=[
+                dict(severity="Critical", target="C-01", reason="conflict", recheck="review both sides")
+            ],
+        )
+    if Path("fail-gate").exists():
+        result["verdict"] = "FAIL"
+    if Path("stale").exists():
+        result["input_digest"] = "stale"
+    if Path("self").exists():
+        thread = "author"
+if Path("timeout").exists():
+    time.sleep(30)
+if Path("bad").exists():
+    print("bad json")
+    sys.exit()
+print(json.dumps(dict(type="thread.started", thread_id=thread, model=arg("--model"))))
+print(json.dumps(dict(type="turn.completed")))
+Path(arg("--output-last-message")).write_text(json.dumps(result))
