@@ -4,6 +4,9 @@ confirm_gap_seconds = 15
 route_model_env = "FLOW_ROUTE_MODEL"
 spec_gate_model_env = "FLOW_SPEC_GATE_MODEL"
 dev_gate_model_env = "FLOW_DEV_GATE_MODEL"
+# route_effort = "low"
+# spec_gate_effort = "high"
+# dev_gate_effort = "high"
 
 [retry_policy]
 default = 2
@@ -18,6 +21,10 @@ testing = "FLOW_TEST_MODEL"
 query = "FLOW_QUERY_MODEL"
 regression = "FLOW_QUERY_TEST_MODEL"
 special = "FLOW_SPECIAL_MODEL"
+
+# [model_efforts]
+# coding = "medium"
+# special = "high"
 
 [routing]
 default = "general"

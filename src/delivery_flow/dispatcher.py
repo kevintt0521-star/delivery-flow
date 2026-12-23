@@ -19,7 +19,7 @@ from .core import (
     uid,
     verify,
 )
-from .model_router import resolve, select
+from .model_router import model_effort, resolve, select
 from .store import lock, query, tx
 
 
@@ -123,7 +123,7 @@ def register(w, a, chosen, overrides, batch, first):
                 + " AND state='PENDING'",
                 (jid,) + key,
             )
-            jobs.append((k, jid, logs, model["requested_model"], inputs))
+            jobs.append((k, jid, logs, model["requested_model"], inputs, model["reasoning_effort"]))
     return jobs
 
 
@@ -151,7 +151,7 @@ def finish(w, k, jid, logs, path, inputs):
     return dict(commit=sha, inputs=inputs, logs=str(logs), dispatch_id=jid)
 
 
-def worker(w, k, jid, logs, model, inputs):
+def worker(w, k, jid, logs, model, inputs, effort=None):
     d = w.data
     t = d["tasks"][k]
     repo = t["repo_id"]
@@ -204,7 +204,7 @@ def worker(w, k, jid, logs, model, inputs):
             brief["instructions"] += (
                 " 只执行 task_brief 中本任务的步骤，工作树、提交、台账和审查由控制器负责。"
             )
-        result, thread, reported = invoke(model, brief, "worker", logs, path, started)
+        result, thread, reported = invoke(model, brief, "worker", logs, path, started, effort=effort)
         query("UPDATE jobs SET thread_id=%s,reported_model=%s WHERE dispatch_id=%s", thread, reported, jid)
         require(
             result["task_id"] == k
@@ -269,7 +269,8 @@ def recover(w):
             record(w, k, finish(w, k, jid, logs, path, json.loads(row["inputs"])))
             continue
         if row["state"] == "STARTING" and not row["pgid"]:
-            record(w, k, worker(w, k, jid, logs, row["requested_model"], json.loads(row["inputs"])))
+            effort = model_effort(d["policy"], row["alias"])
+            record(w, k, worker(w, k, jid, logs, row["requested_model"], json.loads(row["inputs"]), effort))
             continue
         if row["pgid"]:
             proc = subprocess.run(

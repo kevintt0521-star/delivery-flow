@@ -11,6 +11,8 @@ from pathlib import Path
 from dotenv import load_dotenv
 from jsonschema import validate
 
+REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
+
 
 class Refused(ValueError):
     pass
@@ -67,6 +69,15 @@ def config():
             not any(k in name.upper() for k in ("PASSWORD", "TOKEN", "SECRET", "API_KEY")),
             f"非法模型配置 {name}",
         )
+    efforts = cfg.get("model_efforts", {})
+    require(
+        isinstance(efforts, dict) and efforts.keys() <= cfg["models"].keys(), "推理强度引用了未注册的模型别名"
+    )
+    for name, effort in [
+        *efforts.items(),
+        *((key, cfg[key]) for key in ("route_effort", "spec_gate_effort", "dev_gate_effort") if key in cfg),
+    ]:
+        require(effort in REASONING_EFFORTS, f"{name} 的推理强度无效 {effort}")
     return cfg
 
 

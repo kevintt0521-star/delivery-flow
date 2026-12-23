@@ -4,10 +4,10 @@ import signal
 import subprocess
 from pathlib import Path
 
-from .core import atomic, child_env, dump, read, require, schema
+from .core import REASONING_EFFORTS, atomic, child_env, dump, read, require, schema
 
 
-def invoke(model, prompt, kind, logs, cwd, started=None, timeout=1200):
+def invoke(model, prompt, kind, logs, cwd, started=None, timeout=1200, *, effort=None):
     logs = logs.resolve()
     logs.mkdir(parents=True, exist_ok=True)
     result = logs / "result.json"
@@ -29,6 +29,10 @@ def invoke(model, prompt, kind, logs, cwd, started=None, timeout=1200):
         str(result),
         "-",
     ]
+    if effort is not None:
+        require(effort in REASONING_EFFORTS, f"不支持的推理强度 {effort}")
+        cmd[-1:-1] = ["--effort", effort]
+    atomic(logs / "model.json", dict(model=model, reasoning_effort=effort))
     atomic(logs / "input.json", prompt)
     with (logs / "events.jsonl").open("w") as out, (logs / "stderr").open("w") as err:
         with subprocess.Popen(

@@ -61,6 +61,18 @@ if "task" in p:
     code, green = verify()
     assert code == 0, green
     result = dict(task_id=k, red=red, green=green, risks=[])
+elif "outputs" in p:
+    assert arg("--sandbox") == "read-only"
+    reqs = " ".join(f"{c['req_id']} {c['case_id']}" for c in p["cases"])
+    content = {
+        "delta": f"## ADDED Requirements\n\n### Requirement: Draft\nThe service SHALL cover {reqs}.\n\n"
+        "#### Scenario: Filter\n- **WHEN** filtered\n- **THEN** matching orders appear\n",
+    }
+    result = {
+        "artifacts": [
+            {"id": k, "content": p["current"].get(k, content.get(k, "# Draft"))} for k in p["outputs"]
+        ]
+    }
 else:
     assert arg("--sandbox") == "read-only" and "resume" not in sys.argv
     meta = p["meta"]
@@ -124,6 +136,7 @@ if Path("timeout").exists():
 if Path("bad").exists():
     print("bad json")
     sys.exit()
-print(json.dumps(dict(type="thread.started", thread_id=thread, model=arg("--model"))))
+effort = arg("--effort") if "--effort" in sys.argv else None
+print(json.dumps(dict(type="thread.started", thread_id=thread, model=arg("--model"), effort=effort)))
 print(json.dumps(dict(type="turn.completed")))
 Path(arg("--output-last-message")).write_text(json.dumps(result))

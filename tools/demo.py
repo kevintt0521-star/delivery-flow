@@ -77,6 +77,10 @@ def setup(tmp):
             os.environ[key] = key.lower()
     os.environ["FLOW_CONFIRM_GAP_SECONDS"] = "0"
     cfg = (ROOT / "workflow.example.toml").read_text().replace('path = "../', 'path = "repos/')
+    cfg = cfg.replace('# route_effort = "low"', 'route_effort = "low"')
+    cfg = cfg.replace('# spec_gate_effort = "high"', 'spec_gate_effort = "high"')
+    cfg = cfg.replace('# dev_gate_effort = "high"', 'dev_gate_effort = "high"')
+    cfg += '\n[model_efforts]\ncoding = "medium"\nquery = "medium"\nregression = "low"\nspecial = "high"\n'
     Path("workflow.toml").write_text(cfg)
     for k, source in [("query", QUERY), ("entry", ENTRY), ("audit", "# legacy event")]:
         p = Path("repos/order-" + k)
@@ -268,6 +272,10 @@ def scenario(route):
     root = Path(".flow") / k
     for job in final["jobs"]:
         log = Path(job["log_ref"])
+        requested = read(log / "model.json")
+        event = json.loads((log / "events.jsonl").read_text().splitlines()[0])
+        assert event["effort"] == requested["reasoning_effort"]
+        assert event["effort"] in ("low", "medium", "high")
         result = read(log / "result.json")
         assert "FAILED" in result["red"] and "OK" in result["green"]
         if route == "LITE_DIRECT":
@@ -285,6 +293,10 @@ def scenario(route):
             assert any(
                 str(package) in read(file)["files"] for file in (root / "reviews").glob("*/input.json")
             )
+    for log in (root / "reviews").glob("*/input.json"):
+        stage = read(log)["meta"]["stage"]
+        event = json.loads(log.with_name("events.jsonl").read_text().splitlines()[0])
+        assert event["effort"] == ("low" if stage == "route" else "high")
     return k
 
 

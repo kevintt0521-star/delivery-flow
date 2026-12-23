@@ -2,7 +2,7 @@ import unittest
 
 from delivery_flow.dispatcher import ready
 from delivery_flow.gates import validate_gate
-from delivery_flow.model_router import resolve
+from delivery_flow.model_router import resolve, review_effort
 from delivery_flow.quality import validate_qa
 from delivery_flow.scope import order
 from delivery_flow.workflow import paths, route
@@ -46,6 +46,7 @@ class Rules(unittest.TestCase):
             nodes={"dev.implement": "i"},
             models={"t": "1", "i": "2", "g": "3", "s": "4"},
             allowed=["s"],
+            model_efforts={"t": "medium", "s": "high"},
         )
         for node, override, want in [
             ("dev.test", None, "repo_node"),
@@ -56,6 +57,22 @@ class Rules(unittest.TestCase):
             self.assertEqual(resolve(p, "a", node, override)["source"], want)
         with self.assertRaises(ValueError):
             resolve(p, "a", "dev.test", "g")
+        self.assertEqual(resolve(p, "a", "dev.test")["reasoning_effort"], "medium")
+        self.assertEqual(resolve(p, "a", "dev.test", "s")["reasoning_effort"], "high")
+        self.assertIsNone(resolve(p, "a", "dev.other")["reasoning_effort"])
+
+    def test_review_effort(self):
+        cfg = dict(
+            route_effort="low",
+            spec_gate_effort="medium",
+            dev_gate_effort="high",
+            repos={"a": {"nodes": {"gate.dev": "auditor"}}},
+            model_efforts={"auditor": "xhigh"},
+        )
+        self.assertEqual(review_effort(cfg, "route"), "low")
+        self.assertEqual(review_effort(cfg, "spec"), "medium")
+        self.assertEqual(review_effort(cfg, "dev"), "high")
+        self.assertEqual(review_effort(cfg, "dev", "a"), "xhigh")
 
     def test_checks(self):
         c = dict(id="a", status="PASS", evidence_refs=["x"])

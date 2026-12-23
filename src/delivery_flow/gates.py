@@ -3,7 +3,7 @@ from pathlib import Path
 from . import precheck
 from .codex import invoke
 from .core import atomic, fingerprint, freeze, require, safe_error, schema, uid, verify
-from .model_router import review_model
+from .model_router import review_effort, review_model
 from .store import query
 
 CHECKS = {
@@ -82,7 +82,7 @@ def _deterministic_failure(meta, packet, ref, stage, packet_key):
     return report
 
 
-def review(w, stage, scope, files):
+def review(w, stage, scope, files, *, repo=None):
     rid = uid()
     logs = w.root / "reviews" / rid
     skill = Path(".agents/skills", stage + "-gate", "SKILL.md")
@@ -111,11 +111,9 @@ def review(w, stage, scope, files):
     failure_report = (
         _deterministic_failure(meta, packet, ref, stage, str(packet_path)) if outcome == "fail" else None
     )
-    model = (
-        None
-        if outcome in ("fail", "error")
-        else review_model(w.cfg, stage, scope[5:] if scope.startswith("repo:") else None)
-    )
+    if scope.startswith("repo:"):
+        repo = scope[5:]
+    model = None if outcome in ("fail", "error") else review_model(w.cfg, stage, repo)
     query(
         "INSERT INTO gate_reviews(review_id,change_id,stage,scope,revision,input_digest,rules_version,model,verdict,receipt_ref) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,'RUNNING',%s)",
         rid,
@@ -167,7 +165,12 @@ def review(w, stage, scope, files):
         if prior:
             prompt["prior_recheck"] = prior
         report, received_thread, _ = invoke(
-            model, prompt, "route-result" if stage == "route" else "gate-result", logs, Path.cwd()
+            model,
+            prompt,
+            "route-result" if stage == "route" else "gate-result",
+            logs,
+            Path.cwd(),
+            effort=review_effort(w.cfg, stage, repo),
         )
         require(
             not query("SELECT dispatch_id FROM jobs WHERE thread_id=%s", received_thread)

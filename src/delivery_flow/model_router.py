@@ -5,35 +5,62 @@ from .core import Refused, need, require
 
 def policy(cfg, repos):
     r = cfg["routing"]
-    return dict(
+    p = dict(
         default=r["default"],
         nodes=r.get("nodes", {}),
         repos={k: cfg["repos"][k].get("nodes", {}) for k in repos},
         models={k: os.getenv(v) for k, v in cfg["models"].items()},
         allowed=r["dev_override_allowlist"],
     )
+    if cfg.get("model_efforts"):
+        p["model_efforts"] = cfg["model_efforts"]
+    return p
+
+
+def gate_alias(cfg, stage, repo):
+    if repo:
+        nodes = cfg["repos"][repo].get("nodes", {})
+        return nodes.get(f"gate.{stage}", nodes.get("gate.*"))
+
+
+def review_effort(cfg, stage, repo=None):
+    alias = gate_alias(cfg, stage, repo)
+    if alias:
+        return model_effort(cfg, alias)
+    return cfg.get(f"{stage}_effort" if stage == "route" else f"{stage}_gate_effort")
+
+
+def model_effort(policy, alias):
+    return policy.get("model_efforts", {}).get(alias)
 
 
 def review_model(cfg, stage, repo=None):
-    nodes = cfg["repos"][repo].get("nodes", {}) if repo else {}
-    if stage == "dev" and "gate.dev" in nodes:
-        return need(cfg["models"][nodes["gate.dev"]])
+    alias = gate_alias(cfg, stage, repo)
+    if alias:
+        return need(cfg["models"][alias])
     return need(cfg["route_model_env" if stage == "route" else stage + "_gate_model_env"])
 
 
 def resolve(p, repo, node, override=None):
     require(node.startswith(("dev.", "spec.")), f"非法节点 {node}")
+    repo_nodes = p.get("repos", {}).get(repo, {})
+    family = node.split(".", 1)[0] + ".*"
     if override is not None:
         require(node.startswith("dev.") and override in p["allowed"], f"未授权 {override}")
         alias, source = override, "override"
-    elif node in p["repos"][repo]:
-        alias, source = p["repos"][repo][node], "repo_node"
+    elif node in repo_nodes or family in repo_nodes:
+        alias, source = repo_nodes.get(node, repo_nodes.get(family)), "repo_node"
     elif node in p["nodes"]:
         alias, source = p["nodes"][node], "node"
     else:
         alias, source = p["default"], "default"
     require(p["models"].get(alias), f"模型不可用 {alias}")
-    return dict(alias=alias, source=source, requested_model=p["models"][alias])
+    return dict(
+        alias=alias,
+        source=source,
+        requested_model=p["models"][alias],
+        reasoning_effort=model_effort(p, alias),
+    )
 
 
 def preview(p, tasks):

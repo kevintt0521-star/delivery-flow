@@ -522,8 +522,6 @@ def _spec_models(ctx):
         return ctx.res("models", "pending", "缺少 policy/tasks 上下文")
     p, tasks = d["policy"], d["tasks"]
     errors = []
-    if not (p.get("models") or {}).get(p.get("default") or ""):
-        errors.append("默认模型别名未配置")
     resolved = {}
     for tid, t in tasks.items():
         if not isinstance(t, dict):

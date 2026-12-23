@@ -119,6 +119,7 @@ def doctor():
         check(name, lambda: bool(Path(".agents/skills", name, "SKILL.md").read_text()))
 
     def settings():
+        from .model_router import review_model
         from .scope import registry
 
         cfg = config()
@@ -128,13 +129,23 @@ def doctor():
                 check(
                     name + ".build", lambda: bool(repo["build"][0] and repo["artifact"] and repo["verify"][0])
                 )
-        for k in [
-            *cfg["models"].values(),
-            cfg["route_model_env"],
-            cfg["spec_gate_model_env"],
-            cfg["dev_gate_model_env"],
-        ]:
-            check(k, lambda: bool(need(k)))
+        repos = cfg["repos"]
+        aliases = set(cfg["routing"].get("dev_override_allowlist", []))
+        for repo in repos.values():
+            nodes = repo.get("nodes", {})
+            aliases.update(nodes.values())
+            if not repo.get("read_only") and not {"dev.*", "spec.*"} <= nodes.keys():
+                aliases.add(cfg["routing"]["default"])
+                aliases.update(cfg["routing"].get("nodes", {}).values())
+        for alias in sorted(aliases):
+            check("models." + alias, lambda: bool(need(cfg["models"][alias])))
+        for stage in ("route", "spec", "dev"):
+            repo = next(iter(repos)) if len(repos) == 1 else None
+            check("gate." + stage, lambda: bool(review_model(cfg, stage, repo)))
+        for repo in repos:
+            if repos[repo].get("read_only"):
+                continue
+            check(repo + ".gate.dev", lambda: bool(review_model(cfg, "dev", repo)))
         return True
 
     check("config", settings)
