@@ -117,6 +117,8 @@ find .flow/"$id"/dev -name review.diff
 
 在 Codex 中输入 `$delivery-flow 开始探索 <需求>`。也可直接按下面的命令走。每次 check 后查看 status 的 stage、state、revision 和 evidence。WAITING 表示需要人核对批准内容，以下示例中的修订号按首次无回退的情况填写。修订后要换成当前值。
 
+WAITING 时 `flow status <id> --json` 的 `confirmation.token` 是一次性确认令牌，`flow approve` 必须携带 `--confirm-token <token>`，且距签发已满 `confirm_gap_seconds`（默认 15 秒，可用环境变量 `FLOW_CONFIRM_GAP_SECONDS` 覆盖）。重新 check 会换发新令牌；旧令牌、错误令牌、内容变化或等待不足都会被拒绝。下方示例用 `<token>` 表示从当前 status 读取的令牌。
+
 1. `flow begin` 生成 delivery/变更名 下的 explore.md 和 route-input.json。补齐目标、受影响仓、验收和风险。把迁移、权限、资金、隐私、契约变化等风险逐项填到 risks。未确认的问题填 unknowns。可在 author_threads 填入作者线程 ID。
 2. 参照 templates 填写 cases.json、repo-scope.json。轻量路径还可直接把范围数组放在 route-input.json 的 scope。base_commit 填 HEAD 时首次检查会替换成注册基线。完整路径补充 prd.md，正文包含需求与用例 ID，影响表自动生成。跨仓契约放 contracts/契约ID.yaml。
 3. 轻量任务使用 tasks.json。正式提案用 OpenSpec Propose 创建或续写同名变更，填写 proposal.md、design.md 和 specs 下的行为差量，标明需求与用例 ID。留空的任务索引应从生成前的目录移出，首次 check spec 会在 tasks.md 缺失时生成，已有索引逐字核对。
@@ -129,7 +131,7 @@ flow begin fix-filter-reset
 # 填写探索、范围、用例和精简任务
 flow check fix-filter-reset route
 flow status fix-filter-reset --json
-flow approve fix-filter-reset route 1
+flow approve fix-filter-reset route 1 --confirm-token <token>
 flow run fix-filter-reset dev
 flow run fix-filter-reset test
 ```
@@ -142,7 +144,7 @@ flow begin filter-empty-state
 flow check filter-empty-state route
 # 完成同名 OpenSpec 提案和精简任务
 flow check filter-empty-state spec
-flow approve filter-empty-state spec 2
+flow approve filter-empty-state spec 2 --confirm-token <token>
 flow run filter-empty-state dev
 flow run filter-empty-state test
 ```
@@ -156,20 +158,20 @@ flow begin "$id"
 flow check "$id" route
 # 填写 PRD、仓库范围、用例和契约
 flow check "$id" prd
-flow approve "$id" prd 2
+flow approve "$id" prd 2 --confirm-token <token>
 # 完成全局和分仓设计
 flow check "$id" design
-flow approve "$id" design 3
+flow approve "$id" design 3 --confirm-token <token>
 # 补齐分仓计划、任务和规格差量
 flow check "$id" spec
-flow approve "$id" spec 4
+flow approve "$id" spec 4 --confirm-token <token>
 flow plan "$id" dev
 flow run "$id" dev --model-for T-02=special --request-id batch-01
 flow run "$id" test
 flow check "$id" release
 flow status "$id" --json
 # 核对 .flow/$id/release-plan.json 和批准版本
-flow approve "$id" release 7
+flow approve "$id" release 7 --confirm-token <token>
 flow run "$id" deploy
 flow archive "$id"
 ```
