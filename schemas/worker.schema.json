@@ -1,0 +1,32 @@
+{
+  "type": "object",
+  "properties": {
+    "task_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "red": {
+      "type": "string",
+      "minLength": 1
+    },
+    "green": {
+      "type": "string",
+      "minLength": 1
+    },
+    "risks": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 0
+    }
+  },
+  "required": [
+    "task_id",
+    "red",
+    "green",
+    "risks"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,95 @@
+{
+  "type": "array",
+  "items": {
+    "type": "object",
+    "properties": {
+      "task_id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "repo_id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "node_id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "paths": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "minItems": 1
+      },
+      "depends": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "minItems": 0
+      },
+      "req_ids": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "minItems": 1
+      },
+      "case_ids": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "minItems": 1
+      },
+      "contract_ids": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "minItems": 0
+      },
+      "verify": {
+        "type": "array",
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "minItems": 1
+      },
+      "expected": {
+        "type": "string",
+        "minLength": 1
+      },
+      "rollback": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "required": [
+      "task_id",
+      "repo_id",
+      "node_id",
+      "paths",
+      "depends",
+      "req_ids",
+      "case_ids",
+      "contract_ids",
+      "verify",
+      "expected",
+      "rollback"
+    ],
+    "additionalProperties": false
+  },
+  "minItems": 1
+}

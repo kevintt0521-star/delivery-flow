@@ -1,0 +1,80 @@
+{
+  "type": "array",
+  "items": {
+    "type": "object",
+    "properties": {
+      "repo_id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "access": {
+        "type": "string",
+        "enum": [
+          "modify",
+          "read_only"
+        ]
+      },
+      "req_ids": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "minItems": 1
+      },
+      "case_ids": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "minItems": 1
+      },
+      "responsibility": {
+        "type": "string",
+        "minLength": 1
+      },
+      "forbidden": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "minItems": 0
+      },
+      "contract_ids": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "minItems": 0
+      },
+      "base_commit": {
+        "type": "string",
+        "minLength": 1
+      },
+      "evidence": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "minItems": 1
+      }
+    },
+    "required": [
+      "repo_id",
+      "access",
+      "req_ids",
+      "case_ids",
+      "responsibility",
+      "forbidden",
+      "contract_ids",
+      "base_commit",
+      "evidence"
+    ],
+    "additionalProperties": false
+  },
+  "minItems": 1
+}

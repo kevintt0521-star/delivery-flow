@@ -1,0 +1,1 @@
+[{"repo_id":"order-query","access":"modify","req_ids":["R-01"],"case_ids":["TC-01"],"responsibility":"按状态筛选","forbidden":["billing"],"contract_ids":[],"base_commit":"HEAD","evidence":["src/query.py"]}]

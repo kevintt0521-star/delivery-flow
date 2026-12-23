@@ -1,0 +1,1 @@
+[{"req_id":"R-01","case_id":"TC-01","repo_id":"order-query","input":"completed","expected":"仅返回已完成订单","method":"auto","required":true}]

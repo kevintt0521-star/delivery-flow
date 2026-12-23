@@ -1,0 +1,1 @@
+[{"task_id":"T-01","repo_id":"order-query","node_id":"dev.implement","paths":["src","tests"],"depends":[],"req_ids":["R-01"],"case_ids":["TC-01"],"contract_ids":[],"verify":[["python3","-m","unittest","discover","-s","tests"]],"expected":"TC-01 通过","rollback":"回退本次提交"}]

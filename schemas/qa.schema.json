@@ -1,0 +1,62 @@
+{
+  "type": "array",
+  "items": {
+    "type": "object",
+    "properties": {
+      "candidate_id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "artifacts": {
+        "type": "object",
+        "minProperties": 1,
+        "additionalProperties": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "req_id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "case_id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "status": {
+        "type": "string",
+        "enum": [
+          "PASS",
+          "FAIL"
+        ]
+      },
+      "time": {
+        "type": "string",
+        "minLength": 1
+      },
+      "evidence": {
+        "type": "string",
+        "minLength": 1
+      },
+      "witness": {
+        "type": "string"
+      },
+      "record": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "candidate_id",
+      "artifacts",
+      "req_id",
+      "case_id",
+      "status",
+      "time",
+      "evidence",
+      "witness",
+      "record"
+    ],
+    "additionalProperties": false
+  },
+  "minItems": 0
+}

@@ -1,0 +1,49 @@
+{
+  "type": "array",
+  "items": {
+    "type": "object",
+    "properties": {
+      "case_id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "req_id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "repo_id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "input": {
+        "type": "string",
+        "minLength": 1
+      },
+      "expected": {
+        "type": "string",
+        "minLength": 1
+      },
+      "method": {
+        "type": "string",
+        "enum": [
+          "auto",
+          "manual"
+        ]
+      },
+      "required": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "case_id",
+      "req_id",
+      "repo_id",
+      "input",
+      "expected",
+      "method",
+      "required"
+    ],
+    "additionalProperties": false
+  },
+  "minItems": 1
+}

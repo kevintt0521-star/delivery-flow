@@ -1,0 +1,9 @@
+provider: order-query
+consumers: [order-entry]
+version: v1
+request: {status: string}
+response: {orders: array}
+errors: {invalid: 400}
+null_behavior: all
+compatibility: [empty returns all]
+order: [order-query, order-entry]
