@@ -1,0 +1,1 @@
+{"name":"delivery-flow","private":true,"scripts":{"check":"openspec validate add-delivery-flow --type change --strict --no-interactive --json"},"devDependencies":{"@fission-ai/openspec":"1.14.1"}}

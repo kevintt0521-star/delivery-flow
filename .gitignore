@@ -1,0 +1,13 @@
+node_modules/
+.flow/
+.deps/
+.venv/
+.idea/
+.env
+.env.*
+!.env.example
+workflow.toml
+.DS_Store
+__pycache__/
+*.pyc
+.pytest_cache/
