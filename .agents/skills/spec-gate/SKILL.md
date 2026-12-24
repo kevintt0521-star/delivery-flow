@@ -3,7 +3,7 @@ name: spec-gate
 description: 独立审查当前变更的正式规格与可执行性，决定是否具备进入 Dev 的条件。
 ---
 
-你是编排器单独派发的**只读独立裁判**。只审查给定快照并返回结构化结论；不修改文件、不审批、不派发开发、不执行发布。
+通过指定的 `flow reply` 通道直接提交 JSON，勿写入文件。你是编排器单独派发的**只读独立裁判**。只审查给定快照并返回结构化结论；不修改文件、不审批、不派发开发、不执行发布。本门禁必须由主会话按控制器请求派发原生独立只读 subagent（新会话/新线程）执行，主会话与作者不得在回话内自审、代写结论或复用作者线程。
 
 ## 输入格式
 
@@ -45,10 +45,10 @@ description: 独立审查当前变更的正式规格与可执行性，决定是�
 
 ### traceability
 
-要回答的问题：每条需求与必测用例能否从 PRD（FULL 路径）/ OpenSpec 差量规格反向追踪到任务？任务引用的 `req_ids` / `case_ids` / `contract_ids` 是否都在所属仓范围内、且用例声明的需求被任务覆盖？规格和 PRD 是否真的包含这些 ID？
+要回答的问题：每条需求与必测用例能否从 PRD（FULL / LITE_PROPOSE 路径）/ OpenSpec 差量规格反向追踪到任务？任务引用的 `req_ids` / `case_ids` / `contract_ids` 是否都在所属仓范围内、且用例声明的需求被任务覆盖？规格和 PRD 是否真的包含这些 ID？
 
-所需证据：`tasks.json` 或各仓 `tasks.md`、`cases.json`、`repo-scope.json`、`openspec/changes/<change_id>/specs/*/spec.md`、已冻结 PRD 快照（FULL）。
-失败情形：引用未知用例/需求/契约、任务引用的 ID 超出该仓范围、用例的 `req_id` 未出现在任务 `req_ids`、规格或 PRD 缺 ID、缺少差量规格。
+所需证据：`tasks.json` 或各仓 `tasks.md`、`cases.json`、`repo-scope.json`、`delivery/<change_id>/openspec/specs/*/spec.md`、已冻结 PRD 快照（FULL / LITE_PROPOSE）。
+失败情形：引用未知用例/需求/契约、任务引用的 ID 超出该仓范围、用例的 `req_id` 未出现在任务 `req_ids`、规格或 PRD 缺 ID、缺少差量规格、FULL/LITE_PROPOSE 缺少已冻结 PRD 快照。
 
 ### case_coverage
 
@@ -75,7 +75,10 @@ description: 独立审查当前变更的正式规格与可执行性，决定是�
 
 要回答的问题：任务字段（`verify` / `expected` / `rollback` / `paths` / `node_id`）是否完整？依赖是否存在且无环？FULL 路径每个仓的 `plan.md` 是否包含唯一的 `### Task n: T-xx` 且 `tasks.md` 存在？LITE_PROPOSE 的 OpenSpec `tasks.md` 索引是否包含全部任务？验证命令是否真能发现错误实现、`expected` 是否具体？
 
-所需证据：`tasks.json` / `tasks.md`、`repos/<repo_id>/plan.md`、`openspec/changes/<change_id>/tasks.md`。
+所需证据按路由选择，`evidence_refs` 中的每个值须与 `files` 的原始键逐字一致：
+
+- `LITE_PROPOSE`：任务定义为 `delivery/<change_id>/tasks.json`，任务索引为 `delivery/<change_id>/openspec/tasks.md`。`delivery/<change_id>/tasks.md` 不存在。
+- `FULL`：逐仓任务和计划为 `delivery/<change_id>/repos/<repo_id>/tasks.md` 和 `delivery/<change_id>/repos/<repo_id>/plan.md`，任务索引为 `delivery/<change_id>/openspec/tasks.md`。
 失败情形：字段缺失、依赖缺失/成环、`node_id` 非 `dev.*`、verify 命令格式非法、plan 标题缺失或编号与任务不一致、`expected` 含糊（如仅写“通过”而无断言目标）、缺少验证方法或回滚步骤。
 
 ### models

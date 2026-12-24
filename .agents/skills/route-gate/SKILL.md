@@ -50,7 +50,8 @@ description: 对照技术需求、代码事实和路由策略独立判断轻量�
 - `goal`、`acceptance` 为非空字符串；`repos` 为非空数组；`risks`、`unknowns` 为数组；
 - `local`、`reversible`、`proposal`、`baseline_change` 为布尔值；
 - `unknowns` 非空时不得自行假设答案；应返回 `BLOCKED` 并在 `reasons` 列出未知项；
-- 探索记录中的影响范围与 `repos` 一致，不得遗漏探索中提到的仓。
+- 探索记录中的影响范围与 `repos` 一致，不得遗漏探索中提到的仓；
+- 核对 `explore.md` 与 `route-input.json`：若探索材料或代码依据显示跨仓、对外契约变化、数据迁移、权限/支付/资金/隐私/不可逆风险、或用户要求完整路径，而 `route-input.json` 将其声明为轻量，必须返回 `BLOCKED` 并在 `unknowns` 写明冲突证据，不得放行 `LITE_*`。
 
 ### registry
 
@@ -71,6 +72,7 @@ description: 对照技术需求、代码事实和路由策略独立判断轻量�
 - 存在 `unknowns`，或缺 `goal` / `acceptance` / `repos`，或布尔事实缺失 → `BLOCKED`；
 - 命中任一：多仓（`len(repos) > 1`）、`risks` 非空、`local=false`、`reversible=false`、显式 `full=true` → `FULL`；
 - 否则单仓、无风险、本地、可逆：`proposal=true` 或 `baseline_change=true` → `LITE_PROPOSE`，否则 `LITE_DIRECT`。
+- `LITE_PROPOSE` 只省略独立设计阶段，仍必须经 PRD 批准后才能进入 Spec；只有 `LITE_DIRECT` 跳过 PRD/Spec。任何路由通过后都需用户确认，不得把路由 PASS 当作下游阶段批准。
 
 选择可继续的路线时必须与 `precheck` 的 `actual.route` 一致。独立审查发现缺口时可返回 `BLOCKED`，并指明所缺证据。
 
@@ -82,6 +84,7 @@ description: 对照技术需求、代码事实和路由策略独立判断轻量�
 - `risks`、`unknowns` 原样保留输入中的未决项；`unknowns` 非空时必须返回 `BLOCKED`。
 - 禁止返回 Spec 或 Dev 的裁决结果；禁止替用户确认、批准或修改下游阶段。
 - 关键事实缺失、证据不足、无法确认时 fail-closed，返回 `BLOCKED` 并写明缺口。
+- 路由 PASS 不等于允许跳过 PRD 或直接进入 Spec；禁止返回下游阶段的裁决或批准。
 - 只返回符合 `route-result.schema.json` 的 JSON 对象，不输出任何解释文字或 markdown 代码块。
 
 ## 输出格式

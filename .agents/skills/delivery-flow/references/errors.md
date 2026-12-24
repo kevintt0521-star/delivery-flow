@@ -18,7 +18,7 @@
 
 ## 门禁与预检
 
-- 审查由控制器在 `flow check route`、`flow check spec`、`flow run dev` 内部派发：
+- Route 审查由控制器启动 CLI，Spec/Dev 审查由主会话按控制器请求派发原生只读 subagent；spec/dev 节点必须派发独立审查 gate，主会话与作者不得在回话内自审或代写结论：
   - 预检项：route：`inputs/registry/route`；spec：`traceability/case_coverage/constraints/contracts/plan/models/strict`；dev 单仓：`head/tasks/diff/tests/regression`；cross-repo：`contracts/dependencies/release_order/compatibility`。
   - 预检 packet `overall` 决定后续：`error`（预检执行异常）→ 直接 ERROR 并停止派发，不调用模型；`fail`（确定性失败）→ 短路 FAIL，不调用模型；`pending`/全 pass → 只读 Gate 模型核对证据并做语义裁决。
   - 确定性 `fail` 与预检 `error` 都不能被模型或人工翻案；只有修复上游材料/实现后重新执行对应 `check`/`run`。
@@ -36,7 +36,7 @@
 - `state=MANUAL`、`decision=NEEDS_HUMAN`：向用户报告失败次数、`retry_limit` 与证据位置；先与用户确定修复方案，再 `flow reopen <id> <目标阶段> --reason '...'`（见 `references/reopen.md`），不能直接用 `approve` 跳过。
 - 失败属于改动已批准内容（需求/范围/设计/任务/实现）：按 `references/reopen.md` 回退；不要手工改 `.flow/` 证据、审批记录或数据库。
 - `transient`/`infra` 错误可先确认依赖（数据库/Codex/Docker/磁盘）是否恢复，再重跑同一动作；仍失败按普通阻断处理并如实报告。
-- `validate()` 类阻断（如“缺 ... 批准”“缺 Spec PASS”“缺 Dev 审查或候选”“缺当前候选的 QA”“未授权”“仓库或基线变化”“模型或配置变化”“修订冲突”）：说明当前状态与快照/批准不一致；不要绕过，按提示补齐前序阶段或 `reopen` 重新确认。范围/基线/配置变化时执行 `references/stages.md` 的「多仓与基线变化（硬停）」。
+- `validate()` 类阻断（如“缺 ... 快照/批准，禁止进入 ... 阶段”“缺 Spec PASS”“缺 Dev 审查或候选”“缺当前候选的 QA”“未授权”“仓库路径或只读权限变化”“基线已变化”“模型或配置变化”“修订冲突”）：说明当前状态与快照/批准不一致；不要绕过，按提示补齐前序阶段或 `reopen` 重新确认。范围或配置变化时执行 `references/stages.md` 的「多仓与基线」。
 
 ## 常见错误对照
 
@@ -46,10 +46,10 @@
 | `动作不允许` / `当前阶段不允许` | 命令与 `stage`/`state` 不匹配；读 `status.next`，不要猜 |
 | `未通过检查或修订过期`（approve） | 状态不是 `WAITING` 或 revision 过期；重新 `flow status` 取当前 revision |
 | `缺少当前修订的待确认信息` / `确认令牌无效` / `确认内容已变化` | 没有 `status.confirmation`、令牌不匹配或重新检查后旧令牌失效；重新 `flow status` 取当前 `confirmation.token`，不要复用过旧令牌 |
-| `确认过于紧迫` | 距 `confirmation.issued_at` 未满 `confirm_gap_seconds`；等待到 `confirmation.ready_at` 后再用当前令牌批准 |
 | `BLOCKED ...`（route 输入/未知项） | 补全 `goal/acceptance/repos`、清空 `unknowns` 或修正风险后再 `check route` |
-| `缺 ... 批准` / `缺 Spec PASS` / `缺 Dev 审查或候选` / `缺当前候选的 QA` / `未授权` | 前序阶段未批准/未过门禁/未发布授权；不能跳过，按阶段顺序补齐或 `reopen` |
-| `仓库或基线变化，请重新确认范围` | 注册表基线或仓已变；硬停并按「多仓与基线变化」确认后用 `reopen` 回 `route`/`prd` 重新确认 |
+| `缺 ... 快照/批准，禁止进入 ... 阶段` / `缺 Spec PASS` / `缺 Dev 审查或候选` / `缺当前候选的 QA` / `未授权` | 严格前置门禁拦住了跳级；前序阶段未批准/未过门禁/未发布授权，不能跳过，按阶段顺序补齐或 `reopen` |
+| `仓库路径或只读权限变化，请重新确认范围` | 仓库路径或只读权限已变；硬停并按「多仓与基线」确认后用 `reopen` 回 `route`/`prd` 重新确认 |
+| `基线已变化，请重新检查 route 或执行 flow baseline 更新` | 先确认 `delivery/<id>/baseline.json`：route 阶段重新 `flow check route` 确认；`prd/design/spec/dev/test` 执行 `flow baseline <id>`（无在途任务；等待确认时需重新 check 当前阶段），仅作废 dev/integration 证据，保留 PRD/Spec 批准 |
 | `模型或配置变化，请重审计划` | `workflow.toml`/`.env` 改动；恢复配置或 `reopen <id> spec` 重新确认计划 |
 | `修订冲突` / `状态冲突` | 有并发修改或版本过期；重新 `flow status` 后基于最新 revision 处理，不强行覆盖 |
 | `越界 ...` / `任务未完成` / `缺 RED/GREEN` / 验证失败 | 开发或门禁失败；看 `jobs/<dispatch_id>/` 日志，修复后 `reopen dev` + 重跑 |

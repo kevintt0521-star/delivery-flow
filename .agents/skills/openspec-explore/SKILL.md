@@ -10,6 +10,8 @@ metadata:
   generatedBy: "1.14.1"
 ---
 
+> **delivery-flow 仓库约定（优先于下方默认路径）**：变更产物统一放在 `delivery/<id>/openspec/`（`proposal.md`、`design.md`、`specs/*/spec.md`、`tasks.md`；`tasks.md` 由控制器生成）。不要在根 `openspec/changes/<id>/` 新建、移动或写入变更文档；控制器会把 `delivery/<id>/openspec/` 暂存到 `.flow/<id>/openspec-root` 后调用 OpenSpec CLI。若下方步骤要求在 `openspec/changes/` 下写文件，改用对应的 `delivery/<id>/openspec/` 路径，或停下交由编排器处理。
+
 Enter explore mode. Think deeply. Visualize freely. Follow the conversation wherever it goes.
 
 **IMPORTANT: Explore mode is for thinking, not implementing.** You may read files, search code, investigate the codebase, and run read-only commands or tools without confirmation, but you must NEVER write code or implement features. If the user asks you to implement something, do not start it here: say that explore mode does not implement, and point them at `$openspec-propose (Codex) or /openspec-propose (other agents)`, which turns the discussion into a change. The work happens from that change, never from explore mode. You MAY create or update OpenSpec change artifacts (proposals, designs, specs) within a confirmed scope—that's capturing thinking, not implementing. Answering design or clarifying questions is never consent to write. Before the first write-capable action, name the artifacts or files you would change and what you would do, ask a direct yes/no question, and wait for the user's confirmation in a separate message. Confirmation covers only the scope you described; ask again before expanding it. An explicit request from the user to capture the exploration as a new change is itself that confirmation, covering the change and the change artifacts the request names; scaffold it first as described below.

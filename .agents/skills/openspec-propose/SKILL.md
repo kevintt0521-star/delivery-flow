@@ -10,6 +10,8 @@ metadata:
   generatedBy: "1.14.1"
 ---
 
+> **delivery-flow 仓库约定（优先于下方默认路径）**：变更产物统一放在 `delivery/<id>/openspec/`（`proposal.md`、`design.md`、`specs/*/spec.md`、`tasks.md`；`tasks.md` 由控制器生成）。不要在根 `openspec/changes/<id>/` 新建、移动或写入变更文档；控制器会把 `delivery/<id>/openspec/` 暂存到 `.flow/<id>/openspec-root` 后调用 OpenSpec CLI。若下方步骤要求在 `openspec/changes/` 下写文件，改用对应的 `delivery/<id>/openspec/` 路径，或停下交由编排器处理。
+
 Propose a new change - create the change and generate all artifacts in one step.
 
 **Planning boundary**: This workflow creates planning artifacts only. The user request that selected or triggered this workflow authorizes planning only, even if it asks to build or fix something. Do not edit project code. After the planning artifacts are complete, stop. Do not start implementation in the same response, even if the initial request asks for it. Wait for a new user request after the artifacts are presented; then start the apply workflow.

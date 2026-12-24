@@ -10,6 +10,8 @@ metadata:
   generatedBy: "1.14.1"
 ---
 
+> **delivery-flow 仓库约定（优先于下方默认路径）**：变更产物统一放在 `delivery/<id>/openspec/`（`proposal.md`、`design.md`、`specs/*/spec.md`、`tasks.md`；`tasks.md` 由控制器生成）。不要在根 `openspec/changes/<id>/` 新建、移动或写入变更文档；控制器会把 `delivery/<id>/openspec/` 暂存到 `.flow/<id>/openspec-root` 后调用 OpenSpec CLI。若下方步骤要求在 `openspec/changes/` 下写文件，改用对应的 `delivery/<id>/openspec/` 路径，或停下交由编排器处理。
+
 Revise a change's existing planning artifacts and keep them coherent. Never edit code.
 
 **Store selection:** If the user names a store (a store is a standalone OpenSpec repo registered on this machine) or the work lives in one, run `openspec store list --json` to discover registered store ids, then pass `--store <id>` on the commands that read or write specs and changes (`new change`, `status`, `instructions`, `list`, `show`, `validate`, `archive`, `doctor`, `context`, `schemas`, `view`). Once selected, treat `--store <id>` as sticky for the rest of the workflow. Every unscoped example of those commands below is shorthand: before running it, append the flag. For example, run `openspec status --change "<name>" --json --store "<id>"`, not the unscoped form shown below. Other commands do not take the flag. Hints printed by commands already carry the flag; keep it on follow-ups. Without a store, commands act on the nearest local `openspec/` root.
