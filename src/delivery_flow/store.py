@@ -110,6 +110,7 @@ def doctor():
     check("mysql", database)
     for name in [
         "delivery-flow",
+        "prd",
         "route-gate",
         "spec-gate",
         "dev-gate",

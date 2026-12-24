@@ -143,7 +143,7 @@ def _route_registry(ctx):
     if not isinstance(facts, dict) or not isinstance(facts.get("repos"), list) or not facts.get("repos"):
         return ctx.res("registry", "pending", "路由输入缺少可核对的仓库列表")
     try:
-        live = scope_module.registry(ctx.cfg, facts["repos"])
+        live = scope_module.registry(ctx.cfg, facts["repos"], baseline=ctx.d.get("baseline"))
     except Exception as exc:
         return ctx.res(
             "registry",
@@ -261,7 +261,7 @@ def _spec_traceability(ctx):
                     value = c.get(field)
                     if value and value not in text:
                         errors.append(f"规格缺少 {field} {value}")
-    if ctx.route == "FULL":
+    if ctx.route in ("FULL", "LITE_PROPOSE"):
         prd_ref = (d.get("refs") or {}).get("prd")
         if not isinstance(prd_ref, dict):
             errors.append("缺少已冻结的 PRD 快照")

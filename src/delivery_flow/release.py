@@ -155,7 +155,7 @@ def archive(w):
     if w.stage != "archive" or w.state not in ["RELEASED", "DEMO_VERIFIED"]:
         raise Refused("尚未发布或验证")
     if w.state == "RELEASED" and w.route != "LITE_DIRECT":
-        openspec.cli("archive", w.id, "--yes")
+        openspec.archive(w.id)
     atomic(w.root / "archive.json", w.status())
     if w.state == "RELEASED":
         w.save("ARCHIVED")

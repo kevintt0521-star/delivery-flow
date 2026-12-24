@@ -1,6 +1,5 @@
 max_parallel = 4
 max_fix_rounds = 2
-confirm_gap_seconds = 15
 route_model_env = "FLOW_ROUTE_MODEL"
 spec_gate_model_env = "FLOW_SPEC_GATE_MODEL"
 dev_gate_model_env = "FLOW_DEV_GATE_MODEL"

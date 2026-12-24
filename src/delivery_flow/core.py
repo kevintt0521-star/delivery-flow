@@ -135,7 +135,7 @@ def freeze(root, revision, paths):
     return ref
 
 
-def verify(ref, revision, progress_file=None):
+def verify(ref, revision, progress_file=None, resolve=None):
     require(
         ref.get("revision") == revision
         and ref.get("files")
@@ -144,7 +144,8 @@ def verify(ref, revision, progress_file=None):
     )
     for name, item in ref["files"].items():
         for path in [name, item["copy"]]:
-            raw = Path(path).read_bytes()
+            source = resolve(path) if resolve and path != item["copy"] else path
+            raw = Path(source).read_bytes()
             if path == progress_file:
                 require(
                     raw == Path(item["copy"]).read_bytes().replace(b"- [ ] ", b"- [x] "), f"进度变动 {path}"

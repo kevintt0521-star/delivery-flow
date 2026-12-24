@@ -67,6 +67,8 @@ def author(w, node, repo):
         result, thread, _ = invoke(
             picked["requested_model"], prompt, "spec-draft", logs, tree, effort=picked["reasoning_effort"]
         )
+        require(git.head(tree) == info["base_commit"], "Spec 作者改变了检出版本")
+        git.clean(tree)
     data.setdefault("authors", []).append(thread)
     w.save(w.state)
     artifacts = {a["id"]: a["content"] for a in result["artifacts"]}

@@ -18,6 +18,21 @@ def clean(path):
     require(not git(path, "status", "--porcelain", "--untracked-files=all"), f"未登记变动 {path}")
 
 
+def reset_worktree(w, k):
+    info = w.data["roots"][k]
+    path = (w.root / "worktrees" / k).resolve()
+    root = info["root"]
+    if path.exists():
+        git(root, "worktree", "remove", "--force", str(path))
+    git(root, "worktree", "prune")
+    branch = "flow/" + w.id
+    listed = subprocess.run(
+        ["git", "branch", "--list", branch], cwd=root, capture_output=True, text=True
+    ).stdout.strip()
+    if listed:
+        git(root, "branch", "-D", branch)
+
+
 def worktree(w, k):
     info = w.data["roots"][k]
     require(w.data["repos"][k]["access"] == "modify" and not info["read_only"], f"{k} 只读")

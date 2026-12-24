@@ -1,8 +1,6 @@
 import getpass
 import hmac
 import json
-import math
-import os
 import secrets
 import shutil
 import socket
@@ -21,6 +19,7 @@ from .core import (
     ident,
     read,
     require,
+    run,
     safe_error,
     verify,
 )
@@ -30,19 +29,28 @@ from .store import lock, query, tx
 tail = ["dev", "test", "release", "deploy", "archive"]
 paths = {
     "FULL": ["route", "prd", "design", "spec"] + tail,
-    "LITE_PROPOSE": ["route", "spec"] + tail,
+    # LITE_PROPOSE 只省略独立设计阶段；进入 Spec 前仍必须完成 PRD 确认。
+    "LITE_PROPOSE": ["route", "prd", "spec"] + tail,
     "LITE_DIRECT": ["route"] + tail,
 }
 
 
-def confirm_gap(w):
-    raw = os.getenv("FLOW_CONFIRM_GAP_SECONDS")
-    if raw is None:
-        raw = (getattr(w, "cfg", {}) or {}).get("confirm_gap_seconds", 15)
-    try:
-        return max(0.0, float(raw))
-    except (TypeError, ValueError):
-        return 15.0
+def predecessors(route, stage):
+    """Stages that must be approved before ``stage`` can execute."""
+    if stage == "route" or not route:
+        return []
+    path = paths.get(route)
+    if not path or stage not in path:
+        raise ValueError(f"阶段 {stage} 不在路由 {route} 的路径内")
+    return path[: path.index(stage)]
+
+
+def execution_config_digest(cfg):
+    repos = {
+        rid: {key: value for key, value in repo.items() if key != "base_ref"}
+        for rid, repo in cfg["repos"].items()
+    }
+    return fingerprint(cfg | {"repos": repos})
 
 
 def retry_limit(w, stage):
@@ -81,7 +89,9 @@ def _json_value(value):
 def _blocker_code(exc, action, stage):
     if isinstance(exc, gates.GateFailure):
         return "gate_error" if exc.kind == "ERROR" else "gate_fail"
-    if isinstance(exc, (OSError, TimeoutError, subprocess.SubprocessError)) or type(exc).__module__.startswith("mysql"):
+    if isinstance(exc, (OSError, TimeoutError, subprocess.SubprocessError)) or type(
+        exc
+    ).__module__.startswith("mysql"):
         return "infra"
     if action == "run":
         return "execution"
@@ -125,17 +135,41 @@ def route(f):
     return "LITE_PROPOSE" if f["proposal"] or f["baseline_change"] else "LITE_DIRECT"
 
 
-def begin(k):
+def candidate_repos(repos=None):
+    cfg = config()
+    if repos:
+        for rid in repos:
+            require(rid in cfg["repos"], f"未注册仓 {rid}")
+        return list(dict.fromkeys(repos))
+    try:
+        root = Path(run(["git", "rev-parse", "--show-toplevel"])).resolve()
+    except Exception:
+        return []
+    return [
+        rid
+        for rid, repo in cfg["repos"].items()
+        if Path(repo["path"]).resolve() == root
+    ]
+
+
+def begin(k, repos=None):
     d = Path("delivery") / k
     d.mkdir(parents=True, exist_ok=True)
-    for file in ["explore.md", "route-input.json"]:
+    for file in ["explore.md", "route-input.json", "baseline.json"]:
         if not (d / file).exists():
             shutil.copyfile(Path("templates") / file, d / file)
+    route_input = d / "route-input.json"
+    facts = read(route_input)
+    if not facts.get("repos"):
+        candidates = candidate_repos(repos)
+        if candidates:
+            facts["repos"] = candidates
+            atomic(route_input, facts)
     query(
         "INSERT INTO runs(change_id,current_stage,state,current_revision,run_version,owner_host,payload) VALUES(%s,'route','READY',1,1,%s,%s)",
         k,
         socket.gethostname(),
-        dump(dict(refs={}, approvals={}, authors=[])),
+        dump(dict(refs={}, approvals={}, authors=[], gate_version=2)),
     )
     log_event(k, "begin", stage="route", revision=1, state="READY", result="OK")
 
@@ -145,7 +179,7 @@ class Workflow:
         self.id = row["change_id"]
         self.root = Path(".flow") / self.id
         self.folder = Path("delivery") / self.id
-        self.change = Path("openspec/changes") / self.id
+        self.change = self.folder / "openspec"
         self.stage = row["current_stage"]
         self.state = row["state"]
         self.rev = row["current_revision"]
@@ -163,9 +197,6 @@ class Workflow:
             info = self.data.get("confirmation")
             if isinstance(info, dict):
                 confirmation = dict(info)
-                gap = confirm_gap(self)
-                confirmation["gap_seconds"] = gap
-                confirmation["ready_at"] = float(info.get("issued_at", 0)) + gap
             token = (confirmation or {}).get("token")
             cmd = f"approve {k} {s} {self.rev}" + (f" --confirm-token={token}" if token else "")
         elif s == "archive":
@@ -202,7 +233,9 @@ class Workflow:
         attempts.reverse()
         for item in attempts:
             item["evidence_ref"] = _json_value(item.get("evidence_ref"))
-        failures = self.data.get("stage_failures") if isinstance(self.data.get("stage_failures"), dict) else {}
+        failures = (
+            self.data.get("stage_failures") if isinstance(self.data.get("stage_failures"), dict) else {}
+        )
         return dict(
             change_id=k,
             route=self.route,
@@ -219,7 +252,19 @@ class Workflow:
             jobs=jobs,
             rollouts=query("SELECT operation_id,state,actual FROM rollouts WHERE change_id=%s", k),
             spec_required=self.route != "LITE_DIRECT" if self.route else None,
+            baseline=self.baseline_map() or None,
         )
+
+    def baseline_map(self):
+        d = self.data
+        baseline = d.get("baseline")
+        if isinstance(baseline, dict) and baseline:
+            return dict(baseline)
+        return {
+            rid: info["base_commit"]
+            for rid, info in (d.get("roots") or {}).items()
+            if isinstance(info, dict) and info.get("base_commit")
+        }
 
     def save(self, state, target=None, approved=False, reopen=False):
         d = self.data
@@ -261,9 +306,15 @@ class Workflow:
             if s in ("prd", "route") and ref and not reopen and (state == "WAITING" or target):
                 c.execute("DELETE FROM repo_scopes WHERE change_id=%s AND scope_revision=%s", (k, v))
                 for r in d.get("repos", {}).values():
+                    rid = r["repo_id"]
+                    base = (
+                        (d.get("baseline") or {}).get(rid)
+                        or (d.get("roots") or {}).get(rid, {}).get("base_commit")
+                        or r.get("base_commit")
+                    )
                     c.execute(
                         "INSERT INTO repo_scopes VALUES(%s,%s,%s,%s,%s,%s)",
-                        (k, v, r["repo_id"], r["access"], r["base_commit"], dump(r)),
+                        (k, v, rid, r["access"], base, dump(r)),
                     )
             record = "REOPEN" if reopen else "APPROVED" if approved else state
             evidence = dump(d.get("reason") if reopen else d.get("blockers", d.get("errors", [])))
@@ -356,25 +407,63 @@ class Workflow:
             self.data["stage_failures"].pop(self.stage, None)
         self.save(state, path[path.index(self.stage) + 1], approved)
 
+    def snapshot_path(self, name):
+        """兼容历史快照键：openspec/changes/<id>/... → delivery/<id>/openspec/..."""
+        prefix = f"openspec/changes/{self.id}/"
+        if name.startswith(prefix) and not Path(name).exists():
+            moved = self.folder / "openspec" / name[len(prefix) :]
+            if moved.exists():
+                return str(moved)
+        return name
+
     def validate(self, *, checking=False):
         d = self.data
         for stage, ref in d["refs"].items():
             if checking and stage == self.stage and stage not in d["approvals"]:
                 continue
-            verify(ref, d["approvals"].get(stage, ref["revision"]), d.get("progress_file"))
+            verify(
+                ref,
+                d["approvals"].get(stage, ref["revision"]),
+                d.get("progress_file"),
+                resolve=self.snapshot_path,
+            )
+        baseline = d.get("baseline")
+        if isinstance(baseline, dict) and baseline and not (checking and self.stage == "route"):
+            require(
+                scope.read_baseline(self.folder, self.cfg, list(baseline)) == baseline,
+                "基线已变化，请重新检查 route 或执行 flow baseline 更新",
+            )
         if "roots" in d and not (checking and self.stage in ("route", "prd")):
-            require(scope.registry(self.cfg, d["repos"]) == d["roots"], "仓库或基线变化，请重新确认范围")
+            require(
+                scope.registry(self.cfg, d["repos"], pinned=d["roots"]) == d["roots"],
+                "仓库路径或只读权限变化，请重新确认范围",
+            )
         if "policy" in d and not (checking and self.stage in ("route", "spec")):
             require(
-                policy(self.cfg, d["repos"]) == d["policy"] and fingerprint(self.cfg) == d["config_digest"],
+                policy(self.cfg, d["repos"]) == d["policy"]
+                and d["config_digest"] in (execution_config_digest(self.cfg), fingerprint(self.cfg)),
                 "模型或配置变化，请重审计划",
             )
-        if self.stage in tail:
-            for s in paths[self.route][: -len(tail)]:
-                if s != "route" or self.route == "LITE_DIRECT":
-                    require(d["approvals"].get(s) == d["refs"][s]["revision"], f"缺 {s} 批准")
-            if self.route != "LITE_DIRECT":
-                gate = d["gates"].get("spec")
+        if self.stage != "route":
+            path = paths.get(self.route)
+            require(path and self.stage in path, f"阶段 {self.stage} 不在路由 {self.route} 的路径内")
+            # 严格前置门禁：非 route 阶段必须已取得路径上所有前序阶段的批准，
+            # 禁止跳过 PRD/Design/Spec 直接进入后续阶段。
+            # gate_version=1 的历史 run 未强制 route 批准，保留兼容。
+            strict = int(d.get("gate_version", 1)) >= 2
+            before = path[: path.index(self.stage)]
+            for s in before:
+                # tail 阶段由控制器推进，不走用户批准；只核验需人工批准的前序阶段。
+                if s in tail or (s == "route" and not strict):
+                    continue
+                ref = (d.get("refs") or {}).get(s)
+                require(isinstance(ref, dict), f"缺 {s} 快照，禁止跳过 {s}")
+                require(
+                    (d.get("approvals") or {}).get(s) == ref.get("revision"),
+                    f"缺 {s} 批准，禁止进入 {self.stage} 阶段",
+                )
+            if "spec" in before:
+                gate = (d.get("gates") or {}).get("spec")
                 require(
                     gate
                     and query(
@@ -415,13 +504,21 @@ class Workflow:
             want = route(facts)
             d["authors"] = facts.get("author_threads", [])
             require(want != "BLOCKED", f"BLOCKED 补充目标、仓库、验收和风险 {facts.get('unknowns')}")
-            roots = scope.registry(self.cfg, facts["repos"])
+            # 基线在 route 前确认；之后由 delivery/<id>/baseline.json 独立维护，
+            # 不进入 PRD/Spec 冻结材料，变化时只需作废 dev/integration 证据。
+            baseline = scope.read_baseline(f, self.cfg, facts["repos"])
+            scope.write_baseline(f, baseline)
+            d["baseline"] = baseline
+            roots = scope.registry(self.cfg, facts["repos"], baseline=baseline)
             files = [
                 f / "route-input.json",
                 f / "explore.md",
                 atomic(self.root / str(self.rev) / "scan.json", roots),
+                atomic(self.root / str(self.rev) / "baseline.json", baseline),
             ]
-            report, logs = gates.review(self, s, "change", files, repo=next(iter(roots)) if len(roots) == 1 else None)
+            report, logs = gates.review(
+                self, s, "change", files, repo=next(iter(roots)) if len(roots) == 1 else None
+            )
             require(
                 not report["unknowns"]
                 and report["route"] == want
@@ -434,22 +531,31 @@ class Workflow:
                 d.pop(key, None)
             files += logs
             d.setdefault("gates", {})[s] = report["review_id"]
-            if want != "FULL":
+            if want == "FULL":
+                for key in ("repos", "roots", "cases", "contracts"):
+                    d.pop(key, None)
+            else:
                 if "scope" in facts:
                     atomic(f / "repo-scope.json", facts["scope"])
-                info, extra = scope.impact(f, self.cfg, False)
-                require(info["roots"] == roots, "轻量范围变化")
+                info, extra = scope.impact(f, self.cfg, False, baseline=baseline)
+                require(info["roots"].keys() == roots.keys(), "轻量范围变化")
                 d.update(info)
+                d["baseline"] = baseline
                 files += extra
             if want != "LITE_DIRECT":
-                if want == "FULL":
-                    for key in ("repos", "roots", "cases", "contracts"):
-                        d.pop(key, None)
+                # 路由门禁 PASS 后一律停在 WAITING：用户确认探索结论与路由之前，
+                # 不进入 PRD/Spec，也不生成下游材料。
+                self.validate(checking=True)
                 self.register(files)
-                self.advance()
+                d.pop("errors", None)
+                d.pop("blockers", None)
+                d.pop("recheck", None)
+                if isinstance(d.get("stage_failures"), dict):
+                    d["stage_failures"].pop(s, None)
+                self.save("WAITING")
                 return
         elif s == "prd":
-            info, files = scope.impact(f, self.cfg, True)
+            info, files = scope.impact(f, self.cfg, True, baseline=self.baseline_map())
             d.update(info)
         elif s == "design":
             openspec.inspect(self.id)
@@ -470,11 +576,18 @@ class Workflow:
             tasks, extra = scope.plan(f, d, self.route, self.change)
             files += extra
             p = policy(self.cfg, d["repos"])
-            d.update(tasks=tasks, policy=p, plan_revision=self.rev, config_digest=fingerprint(self.cfg))
+            d.update(
+                tasks=tasks, policy=p, plan_revision=self.rev, config_digest=execution_config_digest(self.cfg)
+            )
             files.append(atomic(self.root / str(self.rev) / "routing.json", preview(p, tasks)))
             if s == "spec":
                 files.append(atomic(self.root / str(self.rev) / "strict.json", openspec.strict(self.id)))
-                files.extend(name for stage, ref in d["refs"].items() if stage != s for name in ref["files"])
+                files.extend(
+                    self.snapshot_path(name)
+                    for stage, ref in d["refs"].items()
+                    if stage != s
+                    for name in ref["files"]
+                )
                 repos = d["repos"]
                 report, logs = gates.review(
                     self, s, "change", files, repo=next(iter(repos)) if len(repos) == 1 else None
@@ -489,6 +602,69 @@ class Workflow:
         if isinstance(d.get("stage_failures"), dict):
             d["stage_failures"].pop(s, None)
         self.save("WAITING")
+
+    def update_baseline(self):
+        d = self.data
+        if self.stage not in ("prd", "design", "spec", "dev", "test"):
+            raise Refused("当前阶段不允许更新基线；route 阶段请重新检查 route")
+        if query(
+            "SELECT dispatch_id FROM jobs WHERE change_id=%s AND state IN ('RUNNING','STARTING','PREPARED')",
+            self.id,
+        ):
+            raise Refused("先对账在途任务")
+        previous = self.baseline_map()
+        if not previous:
+            raise Refused("缺少基线")
+        repos = list(previous)
+        current = scope.read_baseline(self.folder, self.cfg, repos, fallback=previous)
+        scope.write_baseline(self.folder, current)
+        if current == previous:
+            return previous, current
+        d["baseline"] = current
+        roots = d.setdefault("roots", {})
+        for rid, sha in current.items():
+            info = roots.get(rid)
+            if isinstance(info, dict):
+                info["base_commit"] = sha
+            else:
+                roots[rid] = scope.registry(self.cfg, [rid], baseline={rid: sha})[rid]
+        from .dispatcher import invalidate
+
+        if isinstance(d.get("done"), dict) and d["done"]:
+            invalidate(d, set(d["done"]))
+        from . import git
+
+        for rid in current:
+            info = roots.get(rid) or {}
+            if not info.get("read_only"):
+                git.reset_worktree(self, rid)
+        for key in (
+            "heads",
+            "reviews",
+            "manifest",
+            "candidate",
+            "release",
+            "retry_requested",
+            "recheck",
+            "progress_file",
+            "errors",
+            "failures",
+            "blockers",
+        ):
+            d.pop(key, None)
+        for stage in tail:
+            for key in ("refs", "approvals", "gates"):
+                d.get(key, {}).pop(stage, None)
+        if isinstance(d.get("stage_failures"), dict):
+            for stage in tail:
+                d["stage_failures"].pop(stage, None)
+        query("UPDATE dispatch_choices SET state='INVALID' WHERE change_id=%s AND state='PENDING'", self.id)
+        target = "dev" if self.stage == "test" else None
+        if target:
+            self.save("READY", target)
+        else:
+            self.save("READY")
+        return previous, current
 
     def reopen(self, target, reason):
         path = paths.get(self.route, ["route"])
@@ -567,6 +743,7 @@ class Workflow:
             for key in ("roots", "repos", "contracts", "cases"):
                 d.pop(key, None)
         if target == "route":
+            d.pop("baseline", None)
             self.route = None
         d["reason"] = reason
         self.save("READY", target, reopen=True)
@@ -599,7 +776,7 @@ def handle(a, k):
     if not rows:
         if a.action != "begin":
             raise Refused("未知变更")
-        begin(k)
+        begin(k, getattr(a, "repo", None))
         rows = query("SELECT * FROM runs WHERE change_id=%s", k)
     w = Workflow(rows[0])
     d = w.data
@@ -623,6 +800,19 @@ def handle(a, k):
         return status
     if w.owner != socket.gethostname():
         raise Refused("不可跨主机接管")
+    if a.action == "baseline":
+        before_rev = w.rev
+        previous, current = w.update_baseline()
+        log_event(
+            k,
+            "baseline",
+            stage=w.stage,
+            revision=before_rev,
+            state=w.state,
+            result="OK",
+            detail={"before": previous, "after": current},
+        )
+        return w.status()
     if a.action == "reopen":
         before_stage, before_rev = s, w.rev
         w.reopen(a.stage, a.reason)
@@ -665,10 +855,6 @@ def handle(a, k):
         current_digest = (d.get("refs", {}).get(a.stage) or {}).get("input_digest")
         if confirmation.get("input_digest") != current_digest:
             raise Refused("确认内容已变化，请重新检查")
-        gap = confirm_gap(w)
-        remaining = gap - (time.time() - float(confirmation.get("issued_at", 0)))
-        if remaining > 0:
-            raise Refused(f"确认过于紧迫，请等待 {math.ceil(remaining)} 秒后再确认")
         w.validate()
         w.advance(approved=True)
         log_event(
@@ -736,6 +922,12 @@ def handle(a, k):
     try:
         if a.action == "check":
             if w.state == "WAITING":
+                try:
+                    w.validate()
+                except (ValueError, OSError, subprocess.CalledProcessError):
+                    pass
+                else:
+                    return w.status()
                 w.save("READY")
             w.validate(checking=True)
             w.check()

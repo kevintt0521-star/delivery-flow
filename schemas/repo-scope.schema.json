@@ -71,7 +71,6 @@
       "responsibility",
       "forbidden",
       "contract_ids",
-      "base_commit",
       "evidence"
     ],
     "additionalProperties": false
