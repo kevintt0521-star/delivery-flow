@@ -189,7 +189,7 @@ name: delivery-flow
 description: 从开始探索进入 OpenSpec，按路由组织 PRD、Spec、多仓开发、联调测试与发布。
 ---
 
-1. 新需求执行 flow begin，已有需求读取 flow status <id> --json，按返回的当前阶段续办。
+1. “开始探索”执行 flow begin 新建 run。“继续交付”用 flow status <id> --json 列出活跃 run 的当前节点，用户选定后按当前状态续办；用户已指定 ID 时直接查看该 run。
 2. 使用 OpenSpec Explore 调查代码，将 Superpowers brainstorming 用于同一次讨论。复用已有文档，只追问影响范围、实现和验收的缺口。探索期间不修改业务代码。
 3. 记录目标、非目标、代码依据、涉及仓、风险、验收用例和是否需要提案。调用 flow check <id> route 取得路由。
 4. 完整路径在 PRD 列出本次仓库、改动与只读边界、需求归属和依赖。轻量路径从探索记录生成同结构的单仓清单。
@@ -348,7 +348,7 @@ Python 校验分仓清单、全局索引和计划一一对应。全局勾选状�
 | Python 编排器 | 做确定性检查，派发指定 Gate，核对回执，事务内推进 | 将缺证据、超时或未知结论视作成功 |
 | 操作者 | 确认范围、方案、计划和上线，决定失败后的处置 | 用审批替代未通过的审查 |
 
-Spec 与 Dev 每次裁决都启动新的 `codex exec`，不使用执行线程的 `resume`。审查模型和开发模型可分别配置，独立性由会话、材料来源、写权限和回执归属保证。同一个模型 ID 也必须新建审查会话。审查输入只包含本轮冻结的计划、原始证据、对应版本及规则，作者的结论不算证据。
+Spec 与 Dev 每次裁决都由主会话通过 `spawn_agent` 新建独立子代理。审查模型和开发模型可分别配置，独立性由会话、材料来源、写权限和回执归属保证。同一个模型 ID 也必须新建审查会话。审查输入只包含本轮冻结的计划、原始证据、对应版本及规则，作者的结论不算证据。
 
 ### 5.2 Spec Gate Skill
 
@@ -395,11 +395,11 @@ Dev Gate 检查仓内测试结果和跨仓实现的一致性。真实 staging �
 ### 5.4 编排器如何派发和判定
 
 1. 在短事务中登记 `review_id`、阶段、范围、版本、输入摘要、审查模型和状态。预检查失败时直接阻断，缺少必要材料时不消耗审查模型调用。
-2. 在事务外准备只读审查包，包含对应 Skill 正文、规则版本、输入清单和允许读取的文件。Dev 额外提供基线到实际 HEAD 的差异、测试日志及相关契约。启动全新进程，指定独立输出目录，由父进程捕获结构化结果。
-3. 进程退出后检查退出码、JSONL 事件、最终输出 Schema、身份字段、输入摘要和证据引用。重新读取当前版本。旧结果只归档，禁止覆盖当前裁决。
+2. 在事务外准备只读审查包，包含对应 Skill 正文、规则版本、输入清单和允许读取的文件。Dev 额外提供基线到实际 HEAD 的差异、测试日志及相关契约。控制器通知主会话派发原生子代理并等待结构化结果。
+3. 收到回执后检查线程 ID、输出 Schema、身份字段、输入摘要和证据引用。重新读取当前版本。旧结果只归档，禁止覆盖当前裁决。
 4. 只有确定性检查通过、所有必要审查均为 PASS、无阻断发现且版本仍一致时，才允许推进或等待确认。FAIL 保留在当前阶段，超时、无效 JSON、进程失败记为 ERROR，均不放行。修复后重新冻结输入并派发新审查。
 
-以下为编排器启动 Gate 的调用形状。变量由父进程按配置填写，`GATE_INPUT` 包含选定 Skill 正文和只读材料索引。每次使用不同的输出路径。
+以下 CLI 调用仅用于 Route Gate。变量由父进程按配置填写，`GATE_INPUT` 包含选定 Skill 正文和只读材料索引。每次使用不同的输出路径。
 
 ```bash
 codex --ask-for-approval never exec --sandbox read-only \
@@ -569,47 +569,24 @@ flow run order-status-filter dev --model-for T-02=special
 
 **冻结的内容分两层。** 计划审批固定仓库、节点、任务、依赖、策略版本、默认路由和可选模型集合。实际启动前再冻结 `dispatch_id`、任务、节点、尝试号、输入摘要、模型别名、解析后的模型 ID、选择来源和操作者。允许集合内的临时选择无需重写 PRD、Spec 或持久配置。调整已批准的策略边界需要更新并确认派发计划。若工程任务本身也改变，重新走相关 Spec 审查。
 
-创建派发记录和消费临时选择放在同一个事务。为每次启动请求生成 request_id 并持久化，按该 ID 重放时优先返回同一派发记录。恢复同一次派发沿用已冻结的模型。失败后新建尝试默认重新匹配长期规则，需要继续覆盖时再次指定。切换模型时创建新线程，传入任务快照、已提交差异和剩余问题，禁止中途替换运行中的进程。启动参数显式传入解析后的 `--model`，保存请求记录和执行器可提供的模型回执。若回执与请求不符，阻断验收。
+创建派发记录和消费临时选择放在同一个事务。为每次启动请求生成 request_id 并持久化，按该 ID 重放时优先返回同一派发记录。恢复同一次派发沿用已冻结的模型。失败后新建尝试默认重新匹配长期规则，需要继续覆盖时再次指定。切换模型时创建新线程，传入任务快照、已提交差异和剩余问题，禁止中途替换运行中的进程。派发时显式传入解析后的 `model`，保存请求记录和执行器可提供的模型回执。若回执与请求不符，阻断验收。
 
 ### 6.5 分仓派发与交接
 
 1. **读取已批范围。** Python 读取本次可写仓、只读依赖、基准提交、约束、任务、节点、模型策略和验证命令。完整路径绑定已批 Spec，轻量直接开发绑定已确认的探索任务。每次只给执行者传入本任务所需的设计、仓内规则、共享契约和验证要求。
 2. **隔离工作树。** 按仓运行 `git -C <repo> worktree add -b flow/<id> <worktree> <base_commit>`，目录为 `.flow/<id>/worktrees/<repo-id>`。校验真实路径、分支和基线。Worker 用 using-git-worktrees 识别现有工作树，禁止另建重复分支。开始前记录基线测试结果。
-3. **按任务依赖派发。** 对每个就绪任务独立解析模型，启动一个执行 Subagent。跨仓由 `asyncio.Semaphore(max_parallel)` 限制总并发，同一工作树只允许一个写入者。按任务完成提交和证据登记后释放写锁，下一个 Subagent 从已核验的 HEAD 接续。若依赖上游实际产物，等待对应任务验收并锁定产物版本，避免把任务依赖扩大成整仓相互等待。
+3. **按任务依赖派发。** 对每个就绪任务独立解析模型，启动一个执行 Subagent。跨仓由 `max_parallel` 限制总并发，同一工作树只允许一个写入者。按任务完成提交和证据登记后释放写锁，下一个 Subagent 从已核验的 HEAD 接续。若依赖上游实际产物，等待对应任务验收并锁定产物版本，避免把任务依赖扩大成整仓相互等待。
 4. **执行和提交。** 正式计划交由 executing-plans 与 test-driven-development 执行，轻量直接路径按精简任务做失败测试、最小修复与回归。失败用 systematic-debugging。由 Python 校验允许修改范围、实际 Git diff、测试与未跟踪文件，只暂存预期文件并在 `flow/<id>` 上提交，提交消息包含任务 ID。
 5. **验证与独立审查。** Python 对实际提交在干净检出中执行必跑命令，保留退出码与日志。使用 requesting-code-review 的材料组织方式，将分支审查交给第 5 节 Dev Gate。编排器核对当前 HEAD、任务集合、测试证据、独立审查与无未提交改动。新 HEAD 必须重验重审。通过后按 verification-before-completion 和 finishing-a-development-branch 保留分支，若交接改变 HEAD，立即使对应回执失效。
 6. **收敛候选。** 只对完成全部必需任务的可写仓启动独立分支审查。所有可写仓通过后，多仓变更再执行跨仓审查，并核验只读依赖的兼容性证据。汇总通过才生成 `candidate.json`，按任务 ID 更新完成状态，允许进入联调。某一任务失败时独立任务可继续执行。
 
 正式计划的 `PLAN_FILE` 指向被冻结的本仓计划。沿用上游执行台账时，在已锁定版本中先确认 `sdd-workspace`、`task-start`、`task-done`、`review-package` 的实际路径、用法及工作目录。由 Python 调脚本生成任务简报、验收提交区间和准备审查包，避免多个会话争写台账。轻量直接路径不依赖这些计划脚本。模型会话无法复用时，重新取得同一快照、已提交任务、工作树和剩余任务，建立新尝试记录。
 
-### 6.6 Python 调用示意
+### 6.6 原生子代理派发
 
-下面函数接收已从本次派发记录解析出的实际模型 ID，调用方根据 `dispatch_id` 取回它。同一派发的恢复复用模型和工作树，只有恢复对应的原执行上下文时才传入 `thread_id`。新任务或改用其他模型时使用新线程。调用方负责前置校验、环境白名单、超时、进程组终止、错误清理和结果解析。`on_started` 在输入发送前登记进程组。Gate 始终按第 5 节另起进程。
+`flow` 在 stderr 输出 `spawn_agent` 请求，保留当前命令、锁和工作目录，等待子代理直接执行 `flow reply`。主会话按 [原生派发协议](../.agents/skills/delivery-flow/SKILL.md#原生派发) 为每个请求创建新线程。每个回执通道仅在请求期间有效，超时或错误会阻断本次调用。
 
-```python
-import asyncio
-
-
-async def run_worker(cwd, model, prompt, events, errors, env, on_started, thread_id=None):
-    argv = ["codex", "--ask-for-approval", "never", "exec",
-            "--sandbox", "workspace-write"]
-    if thread_id is not None:
-        argv.append("resume")
-    argv.extend(["--json", "--model", model])
-    if thread_id is not None:
-        argv.append(thread_id)
-    argv.append("-")
-    with events.open("xb") as out, errors.open("xb") as err:
-        proc = await asyncio.create_subprocess_exec(
-            *argv, cwd=cwd, env=env, stdin=asyncio.subprocess.PIPE,
-            stdout=out, stderr=err, start_new_session=True,
-        )
-        on_started(proc.pid)
-        await proc.communicate(prompt.encode("utf-8"))
-    return proc.returncode
-```
-
-从 `thread.started` 取得线程 ID。退出码为 0、有 `turn.completed` 且无失败事件，只说明会话完成。Worker 输出 `dispatch_id`、`task_id`、改动路径、测试引用和阻断项。编排器检查回执、实际提交和授权范围，并将每项任务追溯到独立 Dev Gate 的仓级审查结果。
+线程 ID 取自提交进程的 `CODEX_THREAD_ID`。控制器拒绝主会话代交，Gate 额外排除作者和已使用的审查线程。原生调用的 `events.jsonl` 记录 `native.reply` 和请求模型，实际模型未回报时留空。原生子代理继承会话权限，按角色指令只读或限于指定工作树。控制器复核快照、改动范围和测试结果。
 
 ### 6.7 部分失败与重试
 
@@ -663,7 +640,7 @@ WHERE change_id = %s AND current_stage = %s
 ### 7.3 调度互斥和恢复
 
 - 单机首版每个 change 只有一个活跃调度进程。本机锁保护调度及互斥写操作，`status` 可并行读取。按仓并发在调度进程内完成。执行机不匹配时拒绝在其他机器凭 MySQL 状态直接接管。
-- 启动 Worker 前登记任务，启动后登记进程组和启动标识。异常恢复先确认原进程、工作树与日志。无法确认是否仍在运行时暂停，不重复派发。
+- 启动 Worker 前登记任务，收到回执后登记原生线程。异常恢复先确认子代理、工作树与日志。无法确认是否仍在运行时暂停，不重复派发。
 - 每次修订保留审计历史，停用受影响的旧批准、裁决、候选、报告及未消费的旧版模型选择。只修代码回 Dev，任务或接口变化回 Spec，需求或仓库职责变化回 PRD，轻量范围扩大回 Explore 重新路由。
 - 自动重试设置次数与超时上限。数据库失联时停止新的派发和状态推进。对已发出的外部操作先查询真实状态，再决定下一步。
 
