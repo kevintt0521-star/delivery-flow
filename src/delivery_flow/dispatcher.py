@@ -160,17 +160,8 @@ def worker(w, k, jid, logs, model, inputs, effort=None):
         path = git.worktree(w, repo)
         base = git.head(path)
         git.clean(path)
-        require(base == d.get("heads", {}).get(repo, info["base_commit"]), "基线不匹配")
+        require(base == d.get("heads", {}).get(repo, d["roots"][repo]["base_commit"]), "基线不匹配")
         git.verify(path, w.cfg["repos"][repo]["verify"], logs / "baseline")
-
-        def started(pid):
-            query(
-                "UPDATE jobs SET state='RUNNING',pgid=%s,start_marker=%s,start_commit=%s WHERE dispatch_id=%s",
-                pid,
-                subprocess.check_output(["ps", "-o", "lstart=", "-p", str(pid)], text=True).strip(),
-                base,
-                jid,
-            )
 
         previous = query(
             "SELECT dispatch_id,end_commit,state,log_ref FROM jobs WHERE change_id=%s AND plan_revision=%s AND work_item_id=%s AND dispatch_id<>%s ORDER BY attempt DESC LIMIT 1",
@@ -186,7 +177,8 @@ def worker(w, k, jid, logs, model, inputs, effort=None):
             base=base,
             contracts={cid: d["contracts"][cid] for cid in t["contract_ids"]},
             cases=[x for x in d["cases"] if x["case_id"] in t["case_ids"]],
-            instructions="仅修改授权路径。按计划先 RED 再 GREEN，返回两次真实命令和结果。禁止提交、审批、派发。如发现范围扩大，停止并报告 risks。",
+            instructions="仅修改授权路径。运行 Python 测试时设置 PYTHONDONTWRITEBYTECODE=1。按计划先 RED 再 GREEN，返回两次真实命令和结果。禁止提交、审批、派发。"
+            "交接给控制器的例行复验不属于 risks。遇到阻塞时停止并如实报告原因。",
         )
         if w.route == "FULL":
             folder = w.folder / "repos" / repo
@@ -204,7 +196,8 @@ def worker(w, k, jid, logs, model, inputs, effort=None):
             brief["instructions"] += (
                 " 只执行 task_brief 中本任务的步骤，工作树、提交、台账和审查由控制器负责。"
             )
-        result, thread, reported = invoke(model, brief, "worker", logs, path, started, effort=effort)
+        query("UPDATE jobs SET state='RUNNING',start_commit=%s WHERE dispatch_id=%s", base, jid)
+        result, thread, reported = invoke(model, brief, "worker", logs, path, effort=effort)
         query("UPDATE jobs SET thread_id=%s,reported_model=%s WHERE dispatch_id=%s", thread, reported, jid)
         require(
             result["task_id"] == k
@@ -213,7 +206,7 @@ def worker(w, k, jid, logs, model, inputs, effort=None):
             and result["red"] != result["green"],
             "TDD 证据缺失",
         )
-        require(not result["risks"], f"范围扩大，重新路由 {result['risks']}")
+        require(not result["risks"], f"任务报告阻塞，请核对是否涉及范围变化：{result['risks']}")
         if w.route != "LITE_DIRECT":
             superpowers.check_ledger(path, plan, logs)
         git.changed(path, base, t["paths"])
@@ -281,6 +274,114 @@ def recover(w):
         raise Refused(f"暂停对账 {jid} 进程组 {row['pgid']} 启动 {row['start_marker']} 日志 {logs}")
 
 
+def reuse_done(w):
+    """Reuse still-reachable DONE task commits when tasks are unchanged after reopen."""
+    d = w.data
+    tasks = d.get("tasks") or {}
+    if not tasks:
+        return 0
+    done = {k: dict(v) for k, v in (d.get("done") or {}).items() if k in tasks}
+    if set(done) == set(tasks):
+        return 0
+    heads = dict(d.get("heads") or {})
+    for repo in {task["repo_id"] for task in tasks.values()}:
+        if repo not in heads:
+            path = w.root / "worktrees" / repo
+            if not path.is_dir():
+                continue
+            path = git.worktree(w, repo)
+            git.clean(path)
+            heads[repo] = git.head(path)
+    retired = set(d.get("retired") or [])
+    recovered = dict(done)
+    remaining = set(tasks) - set(recovered)
+    while remaining:
+        progressed = False
+        for tid in sorted(remaining):
+            t = tasks[tid]
+            repo = t["repo_id"]
+            head = heads.get(repo)
+            path = w.root / "worktrees" / repo
+            if not head or not path.is_dir():
+                continue
+            rows = query(
+                "SELECT dispatch_id,work_item_id,attempt,state,start_commit,end_commit,log_ref,"
+                "requested_model,reported_model,inputs,plan_revision FROM jobs "
+                "WHERE change_id=%s AND work_item_id=%s AND repo_id=%s AND state='DONE' "
+                "ORDER BY created_at DESC, attempt DESC",
+                w.id,
+                tid,
+                repo,
+            )
+            chosen = None
+            for row in rows:
+                jid = row["dispatch_id"]
+                if jid in retired or jid in {x.get("dispatch_id") for x in recovered.values()}:
+                    continue
+                commit = row.get("end_commit")
+                logs = Path(str(row.get("log_ref") or ""))
+                if not commit or not logs.is_dir():
+                    continue
+                if row.get("reported_model") and row.get("reported_model") != row.get("requested_model"):
+                    continue
+                try:
+                    old = read(logs / "input.json")
+                except Exception:
+                    continue
+                if old.get("task") != t or not (logs / "result.json").is_file():
+                    continue
+                try:
+                    git.git(path, "merge-base", "--is-ancestor", commit, head)
+                    subject = git.git(path, "log", "-1", "--format=%s", commit)
+                except Exception:
+                    continue
+                if subject != f"{tid} {jid}":
+                    continue
+                inputs = json.loads(row.get("inputs") or "{}")
+                if set(inputs) != set(t.get("depends") or []):
+                    continue
+                deps_ok = True
+                for dep, value in inputs.items():
+                    prev = recovered.get(dep)
+                    if not isinstance(prev, dict):
+                        deps_ok = False
+                        break
+                    expected = prev.get("artifact", prev.get("commit"))
+                    same_repo = tasks[dep].get("repo_id") == repo
+                    if expected != value and not (same_repo and prev.get("commit") == value):
+                        deps_ok = False
+                        break
+                if not deps_ok:
+                    continue
+                chosen = dict(
+                    commit=commit,
+                    inputs=inputs,
+                    logs=str(logs),
+                    dispatch_id=jid,
+                )
+                break
+            if chosen:
+                recovered[tid] = chosen
+                remaining.remove(tid)
+                progressed = True
+        if not progressed:
+            break
+    if set(recovered) != set(tasks):
+        return 0
+    for repo in {t["repo_id"] for t in tasks.values()}:
+        head = heads.get(repo)
+        path = w.root / "worktrees" / repo
+        if not head or not path.is_dir():
+            return 0
+        try:
+            require(git.head(path) == head, "工作树 HEAD 与记录不一致")
+        except Exception:
+            return 0
+    d["heads"] = heads
+    d["done"] = recovered
+    return len(recovered)
+
+
 def invalidate(d, keys):
     while keys:
         k = keys.pop()
@@ -324,7 +425,10 @@ def audit(w):
             ),
             f"{k} 依赖过期",
         )
-    files = [name for ref in d["refs"].values() for name in ref["files"]]
+    resolve = getattr(w, "snapshot_path", None)
+    files = [
+        resolve(name) if resolve else name for ref in d["refs"].values() for name in ref["files"]
+    ]
     base = w.root / "dev" / uid()
     for repo, info in d["repos"].items():
         if info["access"] == "read_only":
@@ -332,7 +436,7 @@ def audit(w):
                 files.append(
                     atomic(
                         base / repo / str(i),
-                        git.git(d["roots"][repo]["root"], "show", info["base_commit"] + ":" + f).encode(),
+                        git.git(d["roots"][repo]["root"], "show", d["roots"][repo]["base_commit"] + ":" + f).encode(),
                     )
                 )
             continue
@@ -350,23 +454,36 @@ def audit(w):
                 if t["repo_id"] == repo:
                     git.verify(dest, t["verify"], logs / k)
             git.clean(dest)
-        if w.route == "LITE_DIRECT":
-            atomic(logs / "diff", git.git(path, "diff", info["base_commit"], sha).encode())
-        else:
-            superpowers.review(path, superpowers.frozen_plan(w, repo), info["base_commit"], sha, logs)
+        root_base = d["roots"][repo]["base_commit"]
         jobs = {k: v for k, v in d["done"].items() if d["tasks"][k]["repo_id"] == repo}
+        if w.route == "LITE_DIRECT":
+            atomic(logs / "diff", git.git(path, "diff", root_base, sha).encode())
+        else:
+            plan = superpowers.frozen_plan(w, repo)
+            ws = superpowers.workspace(path, plan)
+            ledger = ws / "progress.md"
+            if not ledger.is_file():
+                sources = [
+                    Path(x["logs"]) / "progress.md"
+                    for x in jobs.values()
+                    if x.get("logs") and (Path(x["logs"]) / "progress.md").is_file()
+                ]
+                require(sources, f"{repo} 复用任务缺少 progress.md 台账")
+                best = max(sources, key=lambda p: len(p.read_text().splitlines()))
+                atomic(ledger, best.read_bytes())
+            superpowers.review(path, plan, root_base, sha, logs)
+        dispatch_ids = sorted({v["dispatch_id"] for v in jobs.values() if v.get("dispatch_id")})
+        dispatches = []
+        if dispatch_ids:
+            placeholders = ",".join(["%s"] * len(dispatch_ids))
+            dispatches = query(
+                f"SELECT * FROM jobs WHERE change_id=%s AND dispatch_id IN ({placeholders}) ORDER BY created_at",
+                w.id,
+                *dispatch_ids,
+            )
         atomic(
             logs / "tasks.json",
-            dict(
-                head=sha,
-                tasks=jobs,
-                dispatches=query(
-                    "SELECT * FROM jobs WHERE change_id=%s AND plan_revision=%s AND repo_id=%s",
-                    w.id,
-                    d["plan_revision"],
-                    repo,
-                ),
-            ),
+            dict(head=sha, tasks=jobs, dispatches=dispatches),
         )
         evidence = [
             p
@@ -404,9 +521,14 @@ def audit(w):
 
 def dispatch(w, a):
     d = w.data
-    done = d.setdefault("done", {})
     a.request_id = a.request_id or uid()
     recover(w)
+    reuse_done(w)
+    done = d.setdefault("done", {})
+    if len(done) == len(d["tasks"]) and not (a.task in done and d.get("retry_requested")):
+        w.validate()
+        audit(w)
+        return response(w, a.request_id)
     retry = {a.task} if a.task in done and d.get("retry_requested") else set()
     chosen, overrides = select(a, d["tasks"], d["policy"], set(done) - retry)
     if retry:
@@ -439,9 +561,6 @@ def dispatch(w, a):
                         jid,
                     )
             w.save("READY")
-            if any("范围扩大" in e for e in errors):
-                w.reopen("route", str(errors))
-                break
     require(not errors, str(errors))
     if len(done) == len(d["tasks"]):
         audit(w)
