@@ -82,7 +82,17 @@ else:
         f = json.loads(
             Path(next(v["copy"] for k, v in files.items() if k.endswith("route-input.json"))).read_text()
         )
-        from delivery_flow.workflow import route
+        def route(f):
+            if (
+                f.get("unknowns")
+                or not all(f.get(k) for k in ("goal", "acceptance", "repos"))
+                or not isinstance(f.get("risks"), list)
+                or any(type(f.get(k)) != bool for k in ("local", "reversible", "proposal", "baseline_change"))
+            ):
+                return "BLOCKED"
+            if len(f["repos"]) > 1 or f["risks"] or not f["local"] or not f["reversible"] or f.get("full"):
+                return "FULL"
+            return "LITE_PROPOSE" if f["proposal"] or f["baseline_change"] else "LITE_DIRECT"
 
         result = meta | dict(
             route=route(f),
