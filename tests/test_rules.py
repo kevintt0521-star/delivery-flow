@@ -5,7 +5,7 @@ from delivery_flow.gates import validate_gate
 from delivery_flow.model_router import resolve, review_effort
 from delivery_flow.quality import validate_qa
 from delivery_flow.scope import order
-from delivery_flow.workflow import paths, route
+from delivery_flow.workflow import paths, predecessors, route
 
 
 class Rules(unittest.TestCase):
@@ -30,6 +30,16 @@ class Rules(unittest.TestCase):
         ]:
             self.assertEqual(route(f | delta), want)
         self.assertNotIn("spec", paths["LITE_DIRECT"])
+
+    def test_stage_gate_paths_never_skip_prd_to_spec(self):
+        self.assertEqual(
+            paths["LITE_PROPOSE"], ["route", "prd", "spec", "dev", "test", "release", "deploy", "archive"]
+        )
+        self.assertEqual(predecessors("FULL", "spec"), ["route", "prd", "design"])
+        self.assertEqual(predecessors("LITE_PROPOSE", "spec"), ["route", "prd"])
+        self.assertEqual(predecessors("LITE_DIRECT", "dev"), ["route"])
+        with self.assertRaises(ValueError):
+            predecessors("LITE_PROPOSE", "design")
 
     def test_graph(self):
         tasks = {"a": {"depends": ["b"]}, "b": {"depends": ["a"]}}

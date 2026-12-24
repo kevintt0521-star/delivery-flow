@@ -14,6 +14,7 @@ from delivery_flow import dispatcher, gates, quality, release, store
 from delivery_flow.core import Refused, atomic, read, uid
 from delivery_flow.workflow import Workflow, begin
 from tools.demo import flow, prepare, setup
+from tools.fixture_flow import spawn
 
 
 def approve(k, stage, revision=None, *, fail=False):
@@ -30,6 +31,7 @@ def approve(k, stage, revision=None, *, fail=False):
 class DB(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ))
+        self.enterContext(patch("delivery_flow.native.announce", spawn))
         from delivery_flow.core import load_env
 
         load_env()
@@ -130,16 +132,108 @@ class DB(unittest.TestCase):
         self.assertIn("tasks.json", flow("run", k, "dev", fail=True))
         flow("reopen", k, "route", "--reason", "new contract")
         atomic(f / "route-input.json", info | dict(risks=["contract"]))
-        self.assertEqual(flow("check", k, "route")["stage"], "prd")
+        state = flow("check", k, "route")
+        self.assertEqual((state["stage"], state["route"], state["state"]), ("route", "FULL", "WAITING"))
         approve(k, "route", 1, fail=True)
+        self.assertEqual(approve(k, "route", state["revision"])["stage"], "prd")
         flow("run", k, "dev", fail=True)
+
+    def test_route_confirmation_and_predecessor_gate(self):
+        setup(self.tmp)
+        k = self.k
+        flow("begin", k)
+        prepare(k, "FULL")
+        state = flow("check", k, "route")
+        self.assertEqual((state["stage"], state["state"], state["route"]), ("route", "WAITING", "FULL"))
+        self.assertIsNotNone(state["confirmation"])
+        flow("check", k, "prd", fail=True)
+        approve(k, "route", state["revision"])
+        prd = flow("check", k, "prd")
+        self.assertEqual((prd["stage"], prd["state"]), ("prd", "WAITING"))
+        flow("check", k, "spec", fail=True)
+        approve(k, "prd", prd["revision"])
+        w = Workflow(store.query("SELECT * FROM runs WHERE change_id=%s", k)[0])
+        w.stage = "spec"
+        w.data["approvals"].pop("prd", None)
+        with self.assertRaisesRegex(ValueError, "缺 prd 批准"):
+            w.validate()
+
+    def test_baseline_update_keeps_prd_and_spec_approvals(self):
+        setup(self.tmp)
+        from delivery_flow import git
+
+        k = self.k
+        flow("begin", k)
+        prepare(k, "LITE_PROPOSE")
+        state = flow("check", k, "route")
+        self.assertTrue(state["baseline"])
+        baseline_file = Path("delivery") / k / "baseline.json"
+        self.assertEqual(read(baseline_file)["repos"]["order-query"], git.head("repos/order-query"))
+        flow("baseline", k, fail=True)
+        approve(k, "route", state["revision"])
+        state = flow("check", k, "prd")
+        approve(k, "prd", state["revision"])
+        state = flow("check", k, "spec")
+        approve(k, "spec", state["revision"])
+        before = json.loads(store.query("SELECT payload FROM runs WHERE change_id=%s", k)[0]["payload"])
+        git.git("repos/order-query", "commit", "--allow-empty", "-m", "new baseline")
+        new_sha = git.head("repos/order-query")
+        atomic(baseline_file, {"repos": {"order-query": new_sha}})
+        self.assertIn("基线已变化", flow("status", k)["blockers"][0]["message"])
+        result = flow("baseline", k)
+        self.assertEqual((result["stage"], result["state"]), ("dev", "READY"))
+        self.assertEqual(result["blockers"], [])
+        self.assertEqual(result["baseline"]["order-query"], new_sha)
+        after = json.loads(store.query("SELECT payload FROM runs WHERE change_id=%s", k)[0]["payload"])
+        for stage in ("route", "prd", "spec"):
+            self.assertEqual(after["approvals"][stage], before["approvals"][stage])
+            self.assertEqual(after["refs"][stage]["revision"], before["refs"][stage]["revision"])
+        self.assertNotIn("dev", after["refs"])
+
+    def test_spec_reopen_reuses_done_task_commits(self):
+        setup(self.tmp)
+        k = self.k
+        flow("begin", k)
+        prepare(k, "LITE_PROPOSE")
+        state = flow("check", k, "route")
+        approve(k, "route", state["revision"])
+        state = flow("check", k, "prd")
+        approve(k, "prd", state["revision"])
+        state = flow("check", k, "spec")
+        approve(k, "spec", state["revision"])
+        flow("run", k, "dev")
+        self.assertEqual(flow("status", k)["stage"], "test")
+        before = store.query(
+            "SELECT COUNT(*) AS n FROM jobs WHERE change_id=%s AND state='DONE'", k
+        )[0]["n"]
+        flow("reopen", k, "spec", "--reason", "config reapproval")
+        state = flow("check", k, "spec")
+        approve(k, "spec", state["revision"])
+        flow("run", k, "dev")
+        status = flow("status", k)
+        self.assertEqual(status["stage"], "test")
+        self.assertEqual(
+            before, store.query("SELECT COUNT(*) AS n FROM jobs WHERE change_id=%s AND state='DONE'", k)[0]["n"]
+        )
+
+    def test_begin_prefills_candidate_repo(self):
+        setup(self.tmp)
+        k = self.k
+        flow("begin", k, "--repo", "order-query")
+        self.assertEqual(read(Path("delivery") / k / "route-input.json")["repos"], ["order-query"])
+        k2 = k + "-auto"
+        cfg = Path("workflow.toml")
+        cfg.write_text(cfg.read_text() + '\n[repos.self]\npath="."\nbase_ref="main"\nread_only=true\n')
+        flow("begin", k2)
+        self.assertEqual(read(Path("delivery") / k2 / "route-input.json")["repos"], ["self"])
 
     def test_batch(self):
         setup(self.tmp)
         k = self.k
         flow("begin", k)
         prepare(k, "FULL")
-        flow("check", k, "route")
+        state = flow("check", k, "route")
+        approve(k, "route", state["revision"])
         for stage in ["prd", "design", "spec"]:
             state = flow("check", k, stage)
             approve(k, stage, state["revision"])
@@ -159,7 +253,7 @@ class DB(unittest.TestCase):
 
             def fail(w, k, *args):
                 if k == "T-02":
-                    raise ValueError("fixture")
+                    raise ValueError("fixture：Worker 把例行复验误报为范围扩大")
                 return real(w, k, *args)
 
             worker.side_effect = fail
@@ -171,6 +265,7 @@ class DB(unittest.TestCase):
                     ),
                 )
         self.assertEqual(set(w.data["done"]), {"T-01", "T-03"})
+        self.assertEqual(flow("status", k)["stage"], "dev")
         Path("cross-fail").touch()
         self.assertIn("FAIL", flow("run", k, "dev", fail=True))
         self.assertFalse(store.query("SELECT * FROM candidates WHERE change_id=%s", k))
@@ -215,9 +310,12 @@ class DB(unittest.TestCase):
         k = self.k
         flow("begin", k)
         prepare(k, "LITE_PROPOSE")
-        flow("check", k, "route")
-        flow("check", k, "spec")
-        approve(k, "spec", 2)
+        state = flow("check", k, "route")
+        approve(k, "route", state["revision"])
+        state = flow("check", k, "prd")
+        approve(k, "prd", state["revision"])
+        state = flow("check", k, "spec")
+        approve(k, "spec", state["revision"])
         w = Workflow(store.query("SELECT * FROM runs WHERE change_id=%s", k)[0])
         d = w.data
         d["done"] = {}
@@ -272,7 +370,10 @@ class DB(unittest.TestCase):
         k = self.k
         flow("begin", k)
         prepare(k, "LITE_PROPOSE")
-        flow("check", k, "route")
+        state = flow("check", k, "route")
+        approve(k, "route", state["revision"])
+        state = flow("check", k, "prd")
+        approve(k, "prd", state["revision"])
         from delivery_flow import workflow
 
         a = SimpleNamespace(action="check", stage="spec", id=k)
@@ -286,10 +387,10 @@ class DB(unittest.TestCase):
         self.assertEqual(manual["blockers"][0]["decision"], "NEEDS_HUMAN")
         self.assertEqual(manual["blockers"][0]["attempt"], 3)
         self.assertEqual(manual["retry"]["failures"], 3)
-        approve(k, "spec", 2, fail=True)
+        approve(k, "spec", 3, fail=True)
         flow("run", k, "dev", fail=True)
         flow("reopen", k, "spec", "--reason", "fix")
-        self.assertEqual(flow("status", k)["revision"], 3)
+        self.assertEqual(flow("status", k)["revision"], 4)
 
     def test_confirm_token(self):
         setup(self.tmp)
@@ -306,8 +407,8 @@ class DB(unittest.TestCase):
         self.assertIn("--confirm-token", state["next"])
         flow("approve", k, "route", state["revision"], fail=True)
         flow("approve", k, "route", state["revision"], "--confirm-token", "wrong", fail=True)
-        with patch.dict(os.environ, {"FLOW_CONFIRM_GAP_SECONDS": "60"}):
-            flow("approve", k, "route", state["revision"], "--confirm-token", token, fail=True)
+        recheck = flow("check", k, "route")
+        self.assertEqual(recheck["confirmation"], confirmation)
         result = flow("approve", k, "route", state["revision"], "--confirm-token", token)
         self.assertTrue(result["approved"])
         self.assertEqual(result["stage"], "dev")
@@ -319,8 +420,14 @@ class DB(unittest.TestCase):
         k = self.k
         flow("begin", k)
         prepare(k, "LITE_PROPOSE")
-        flow("check", k, "route")
+        state = flow("check", k, "route")
+        approve(k, "route", state["revision"])
+        state = flow("check", k, "prd")
+        approve(k, "prd", state["revision"])
         first = flow("check", k, "spec")
+        self.assertTrue((Path("delivery") / k / "openspec" / "tasks.md").is_file())
+        self.assertTrue((Path("delivery") / k / "openspec" / "specs/filter/spec.md").is_file())
+        self.assertFalse((Path("openspec/changes") / k).exists())
         tasks_path = Path("delivery") / k / "tasks.json"
         original = read(tasks_path)
         updated = [original[0] | {"expected": "completed 仅返回订单 1"}]
@@ -378,7 +485,10 @@ class DB(unittest.TestCase):
         k = self.k
         flow("begin", k)
         prepare(k, "LITE_PROPOSE")
-        flow("check", k, "route")
+        state = flow("check", k, "route")
+        approve(k, "route", state["revision"])
+        state = flow("check", k, "prd")
+        approve(k, "prd", state["revision"])
         from delivery_flow import workflow
         from delivery_flow.gates import GateFailure
 
@@ -416,7 +526,7 @@ class DB(unittest.TestCase):
     def test_report(self):
         from tools.report import report
 
-        Path("templates").symlink_to(Path(__file__).resolve().parents[1] / "templates")
+        setup(self.tmp)
         k = self.k
         begin(k)
         atomic(
@@ -435,7 +545,8 @@ class DB(unittest.TestCase):
         k = self.k
         flow("begin", k)
         prepare(k, "FULL")
-        flow("check", k, "route")
+        state = flow("check", k, "route")
+        self.assertEqual(approve(k, "route", state["revision"])["stage"], "prd")
         flow("check", k, "prd")
         approve(k, "prd", 2)
         run(["git", "clone", "--local", "repos/order-query", "repos/index"])
@@ -465,7 +576,10 @@ class DB(unittest.TestCase):
         )
         flow("begin", k)
         prepare(k, "LITE_PROPOSE")
-        flow("check", k, "route")
+        state = flow("check", k, "route")
+        approve(k, "route", state["revision"])
+        state = flow("check", k, "prd")
+        approve(k, "prd", state["revision"])
         for node in ("spec.design", "spec.tasks"):
             draft = flow("run", k, node, "--repo", "order-query")
             self.assertTrue(draft["files"])
@@ -490,3 +604,39 @@ class DB(unittest.TestCase):
         }
         self.assertEqual(len(author_threads), 2)
         self.assertEqual(set(json.loads(row["payload"])["authors"]), author_threads | {"author"})
+
+    def test_branch_progress_keeps_existing_prd_and_approval_token(self):
+        setup(self.tmp)
+        from delivery_flow import git
+
+        k = self.k
+        flow("begin", k)
+        prepare(k, "FULL")
+        checkout = Path("repos/order-query")
+        base = git.head(checkout)
+        baseline_path = Path("delivery") / k / "baseline.json"
+        atomic(baseline_path, {"repos": {"order-query": base}})
+        git.git(checkout, "commit", "--allow-empty", "-m", "parallel work before PRD")
+        state = flow("check", k, "route")
+        approve(k, "route", state["revision"])
+        first = flow("check", k, "prd")
+        git.git(checkout, "commit", "--allow-empty", "-m", "parallel work after PRD")
+        second = flow("check", k, "prd")
+        self.assertEqual(first["confirmation"], second["confirmation"])
+        self.assertEqual(approve(k, "prd")["stage"], "design")
+        flow("check", k, "design")
+        approve(k, "design")
+        flow("check", k, "spec")
+        approve(k, "spec")
+        git.git(checkout, "branch", "another-branch")
+        cfg = Path("workflow.toml")
+        cfg.write_text(cfg.read_text().replace('base_ref = "main"', 'base_ref = "another-branch"', 1))
+        self.assertEqual(flow("status", k)["blockers"], [])
+        self.assertTrue(flow("plan", k, "dev"))
+        flow("run", k, "dev", "--repo", "order-query", "--task", "T-01")
+        row = store.query("SELECT start_commit FROM jobs WHERE change_id=%s", k)[0]
+        self.assertEqual(row["start_commit"], base)
+        history = store.query(
+            "SELECT stage FROM events WHERE change_id=%s AND action='approve' AND stage='prd'", k
+        )
+        self.assertEqual(len(history), 1)

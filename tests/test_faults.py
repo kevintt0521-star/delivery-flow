@@ -52,6 +52,7 @@ class Faults(unittest.TestCase):
     def test_codex(self):
         Path("schemas").symlink_to(ROOT / "schemas")
         os.environ["PATH"] = str(ROOT / "tests/fixtures") + ":" + os.environ["PATH"]
+        atomic(Path("route-input.json"), dict(repos=["repo"], risks=[], unknowns=[], local=True, reversible=True))
         for flag, exc in [("timeout", TimeoutError), ("bad", ValueError)]:
             Path(flag).touch()
             import subprocess
@@ -59,13 +60,71 @@ class Faults(unittest.TestCase):
             with self.assertRaises(subprocess.TimeoutExpired if flag == "timeout" else exc):
                 invoke(
                     "model",
-                    dict(meta=dict(stage="dev"), files={"x": {}}, checks=["x"]),
-                    "gate-result",
+                    dict(meta=dict(stage="route"), files={"route-input.json": {"copy": "route-input.json"}}, checks=["x"]),
+                    "route-result",
                     Path("logs") / flag,
                     self.folder,
                     timeout=0.25 if flag == "timeout" else 5,
                 )
             Path(flag).unlink()
+
+    def test_reuse_done_after_spec_reopen(self):
+        import json
+        from types import SimpleNamespace
+
+        from delivery_flow import dispatcher
+        from delivery_flow.dispatcher import reuse_done
+
+        w = SimpleNamespace(
+            id="chg",
+            root=Path(".flow") / "chg",
+            data={
+                "tasks": {
+                    "T-01": {
+                        "task_id": "T-01",
+                        "repo_id": "repo",
+                        "node_id": "dev.x",
+                        "paths": ["a.py"],
+                        "depends": [],
+                        "req_ids": ["R-01"],
+                        "case_ids": ["TC-01"],
+                        "contract_ids": [],
+                        "verify": [["true"]],
+                        "expected": "done",
+                        "rollback": "revert",
+                        "plan_number": 1,
+                    }
+                },
+                "done": {},
+                "heads": {"repo": "a" * 40},
+                "retired": [],
+            },
+        )
+        logs = w.root / "jobs" / "j1"
+        logs.mkdir(parents=True)
+        (w.root / "worktrees" / "repo").mkdir(parents=True)
+        (logs / "input.json").write_text(json.dumps({"task": w.data["tasks"]["T-01"]}))
+        (logs / "result.json").write_text("{}")
+        job = {
+            "dispatch_id": "j1",
+            "work_item_id": "T-01",
+            "attempt": 1,
+            "state": "DONE",
+            "start_commit": "b" * 40,
+            "end_commit": "a" * 40,
+            "log_ref": str(logs),
+            "requested_model": "m",
+            "reported_model": "m",
+            "inputs": "{}",
+            "plan_revision": 1,
+        }
+        with (
+            patch.object(dispatcher, "query", return_value=[job]),
+            patch.object(dispatcher.git, "git", return_value="T-01 j1"),
+            patch.object(dispatcher.git, "head", return_value="a" * 40),
+        ):
+            self.assertEqual(reuse_done(w), 1)
+        self.assertEqual(w.data["done"]["T-01"]["dispatch_id"], "j1")
 
     def test_malformed(self):
         with patch.object(openspec, "cli", side_effect=["1.14.1", "not json"]):
@@ -87,8 +146,14 @@ class Faults(unittest.TestCase):
         d.mkdir(parents=True)
         prepare(k, "FULL")
         data, _ = scope.impact(d, cfg, True)
+        prd_file = d / "prd.md"
+        prd_text = prd_file.read_text()
+        prd_file.write_text(prd_text.replace("| R-01 |", "| R-02 |", 1))
+        with self.assertRaisesRegex(ValueError, "重复需求 ID"):
+            scope.impact(d, cfg, True)
+        prd_file.write_text(prd_text)
         scope.designs(d, data)
-        change = Path("openspec/changes") / k
+        change = Path("delivery") / k / "openspec"
         tasks, _ = scope.plan(d, data, "FULL", change)
         self.assertEqual(len(tasks), 4)
         (change / "tasks.md").write_text("missing")

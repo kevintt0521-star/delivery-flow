@@ -51,6 +51,7 @@ def init(path):
 
 def setup(tmp):
     os.chdir(tmp)
+    os.environ["CODEX_THREAD_ID"] = "demo-parent"
     init(Path("."))
     for key in [
         "FLOW_DB_HOST",
@@ -68,14 +69,12 @@ def setup(tmp):
         Path(name).symlink_to(ROOT / name)
     Path(".deps").mkdir()
     Path(".deps/superpowers").symlink_to(ROOT / ".deps/superpowers")
-    Path("openspec/changes").mkdir(parents=True)
-    Path("openspec/specs").mkdir()
+    Path("openspec/specs").mkdir(parents=True)
     os.environ["PATH"] = str(ROOT / "tests/fixtures") + os.pathsep + os.environ["PATH"]
     for line in (ROOT / ".env.example").read_text().splitlines():
         key = line.split("=")[0]
         if key.endswith("_MODEL"):
             os.environ[key] = key.lower()
-    os.environ["FLOW_CONFIRM_GAP_SECONDS"] = "0"
     cfg = (ROOT / "workflow.example.toml").read_text().replace('path = "../', 'path = "repos/')
     cfg = cfg.replace('# route_effort = "low"', 'route_effort = "low"')
     cfg = cfg.replace('# spec_gate_effort = "high"', 'spec_gate_effort = "high"')
@@ -97,7 +96,7 @@ def setup(tmp):
 
 
 def flow(*args, fail=False):
-    proc = subprocess.run(["flow", *map(str, args)], text=True, capture_output=True)
+    proc = subprocess.run([sys.executable, str(ROOT / "tools/fixture_flow.py"), *map(str, args)], text=True, capture_output=True)
     if fail:
         assert proc.returncode, args
         return proc.stderr
@@ -141,7 +140,96 @@ def prepare(k, route):
     atomic(f / "cases.json", cases)
     entries = []
     text = " ".join(c["req_id"] + " " + c["case_id"] for c in cases)
-    (f / "prd.md").write_text(text)
+    req_rows = "\n".join(
+        f"| {c['req_id']} | 需求 {i} | system | 当输入为 {c['input']} 时，系统应返回预期结果 {c['expected']}。 | P0 | {c['case_id']} |"
+        for i, c in enumerate(cases, 1)
+    )
+    case_rows = "\n".join(
+        f"| {c['case_id']} | {c['req_id']} | 请求筛选 | {c['input']} | {c['expected']} | {c['method']} |"
+        for c in cases
+    )
+    (f / "prd.md").write_text(
+        f"""# 【PRD】筛选需求
+
+## 文档信息
+
+| 项目 | 内容 |
+| --- | --- |
+| change_id | {k} |
+| 路由 | {route} |
+| 需求来源 | delivery/{k}/explore.md |
+| 执行基线 | 见 delivery/{k}/baseline.json |
+| 文档版本 | v0.1 |
+
+## 一、需求背景与目标
+
+### 1.1 现状与问题
+
+筛选、清空和非法值处理缺少可验证行为。
+
+### 1.2 目标与收益
+
+提供一致的筛选与非法值处理结果。
+
+### 1.3 本期范围与非目标
+
+| 类型 | 内容 |
+| --- | --- |
+| 本期范围 | 筛选、清空和非法值处理 |
+| 非目标 | 不新增其他查询能力 |
+
+## 二、用户、角色与权限边界
+
+| 角色 | 使用场景 | 可执行操作 | 权限与禁止边界 |
+| --- | --- | --- | --- |
+| 调用方 | 查询订单 | 传入状态条件 | 不得修改其他模块 |
+
+## 三、业务规则与约束
+
+| 规则编号 | 规则名称 | 适用场景 | 规则内容（可验证） | 异常/边界 |
+| --- | --- | --- | --- | --- |
+| BR-01 | 状态筛选 | 查询订单 | 按输入筛选并返回可观测结果 | 非法输入返回 400 |
+
+## 四、需求清单（EARS）
+
+| 需求 ID | 需求名称 | actor | EARS 需求描述 | 优先级 | 验收用例 |
+| --- | --- | --- | --- | --- | --- |
+{req_rows}
+
+## 五、场景与验收
+
+| 用例 ID | 需求 ID | 触发/前置 | 输入/操作 | 可观测预期 | 验证方式 |
+| --- | --- | --- | --- | --- | --- |
+{case_rows}
+
+### 5.1 异常与失败处理
+
+| 场景 | 触发条件 | 系统行为 | 关联用例 |
+| --- | --- | --- | --- |
+| 非法输入 | status 非法 | 返回 400 | TC-03 |
+
+### 5.2 兼容性与边界
+
+| 兼容对象 | 约束/兼容行为 | 验证用例 |
+| --- | --- | --- |
+| 空状态 | 保留全部结果 | TC-02 |
+
+## 六、与技术需求的差异
+
+| 差异项 | 技术需求 | PRD 决策 | 原因 |
+| --- | --- | --- | --- |
+| 无 | 同 explore.md | 保持一致 | 未扩大范围 |
+
+## 七、待确认事项
+
+| 编号 | 待确认内容 | 负责确认人 | 状态 |
+| --- | --- | --- | --- |
+| Q-01 | 无 | - | 已确认 |
+
+## 八、仓库影响表
+<!-- scope -->
+"""
+    )
     if full:
         (f / "contracts").mkdir()
         shutil.copyfile("templates/contract.yaml", f / "contracts/C-01.yaml")
@@ -155,7 +243,6 @@ def prepare(k, route):
             responsibility="验收筛选",
             forbidden=["private"],
             contract_ids=["C-01"] if full and i != 2 else [],
-            base_commit="HEAD",
             evidence=["src/" + rid[6:] + ".py"],
         )
         entries.append(e)
@@ -199,8 +286,9 @@ def prepare(k, route):
             atomic(f / "tasks.json", tasks)
     atomic(f / "repo-scope.json", entries)
     if route != "LITE_DIRECT":
-        run(["node_modules/.bin/openspec", "new", "change", k])
-        change = Path("openspec/changes") / k
+        change = Path("delivery") / k / "openspec"
+        change.mkdir(parents=True, exist_ok=True)
+        (change / ".openspec.yaml").write_text("schema: spec-driven\ncreated: 2026-12-24\n")
         (change / "proposal.md").write_text("## Why\nFilter orders\n## What Changes\nAdd filter")
         (change / "design.md").write_text(text)
         s = change / "specs/filter"
@@ -232,13 +320,15 @@ def scenario(route):
         assert a == b
 
     flow("check", k, "route")
-    if route == "LITE_DIRECT":
-        approve("route")
-    else:
-        if route == "FULL":
-            for s in ["prd", "design"]:
-                flow("check", k, s)
-                approve(s)
+    approve("route")
+    if route == "FULL":
+        for s in ["prd", "design"]:
+            flow("check", k, s)
+            approve(s)
+    elif route == "LITE_PROPOSE":
+        flow("check", k, "prd")
+        approve("prd")
+    if route != "LITE_DIRECT":
         flow("run", k, "dev", fail=True)
         flow("check", k, "spec")
         approve("spec")

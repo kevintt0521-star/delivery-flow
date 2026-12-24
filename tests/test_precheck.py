@@ -12,7 +12,7 @@ from delivery_flow.gates import CHECKS, _deterministic_failure, validate_gate
 def workspace(tmp, route="LITE_PROPOSE", data=None):
     root = Path(tmp) / ".flow" / "chg"
     folder = Path(tmp) / "delivery" / "chg"
-    change = Path(tmp) / "openspec" / "changes" / "chg"
+    change = Path(tmp) / "delivery" / "chg" / "openspec"
     return SimpleNamespace(
         id="chg",
         root=root,
@@ -148,6 +148,14 @@ class Precheck(unittest.TestCase):
         self.assertEqual(by_id["constraints"]["status"], "fail")
         self.assertIn("只读仓", by_id["constraints"]["summary"])
         self.assertEqual(packet["overall"], "fail")
+
+    def test_lite_propose_requires_prd_snapshot(self):
+        data = spec_data()
+        w = workspace(self.tmp, route="LITE_PROPOSE", data=data)
+        packet = precheck.build(w, "spec", "change", ["traceability"], [])
+        item = packet["checks"][0]
+        self.assertEqual(item["status"], "fail")
+        self.assertIn("PRD", item["summary"])
 
     def test_required_case_without_covering_task_fails(self):
         data = spec_data()
